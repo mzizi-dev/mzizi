@@ -17,6 +17,10 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Changed — CHARTER.md §1 says what `mz build` lowers (#46)
+
+- **`CHARTER.md` §1, "What Mzizi is":** the paragraph's last sentence, "It emits no Rust yet.", is replaced, because `mz build` has lowered a `service` to Rust since the backend slice. Docs only: no code changed, and "That is the design and the goal, not the state" is untouched. Contributed by @Ggboykxz (#130).
+
 ### Fixed — a `match` in a service handler is one `MZ0410`, as in a view (#65)
 
 - **`mz check`:** a `match` line in a service handler is now the same one error a `match` in a view is: `MZ0410`, the whole block skipped, no fix. It was the handler's catch-all `MZ0811`, which recovered a single line, so the arms and the statements after the block cascaded into their own errors, and `mz fix` could then delete a correct line. The statements after the block are still checked. Contributed by @Ggboykxz (#129).
