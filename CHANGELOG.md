@@ -17,6 +17,11 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Fixed — a `match` in a service handler is one `MZ0410`, as in a view (#65)
+
+- **`mz check`:** a `match` line in a service handler is now the same one error a `match` in a view is: `MZ0410`, the whole block skipped, no fix. It was the handler's catch-all `MZ0811`, which recovered a single line, so the arms and the statements after the block cascaded into their own errors, and `mz fix` could then delete a correct line. The statements after the block are still checked. Contributed by @Ggboykxz (#129).
+- Tested in `compiler/tests/services.rs`. No syntax changed: views and handlers still have no `match`.
+
 ### Changed — RFC-0014 owner decisions for modules and typed interop (#110)
 
 The owner approved Q1–3 and Q9–12: flat qualified modules, explicit exports,
