@@ -27,7 +27,7 @@ probes, and `self-test.sh` is the verification below.
 | ------------ | ------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------- |
 | `axum`       | `=0.8.9`                                                                                          | the framework; the pin B1's Rust reference and `mz build`'s lowering use (`compiler/src/lower.rs` `PINS`) |
 | `tokio`      | `=1.53.3`                                                                                         | the same                                                                                                  |
-| `serde_json` | `=1.0.151`                                                                                        | the same                                                                                                  |
+| `serde_json` | `=1.0.157`                                                                                        | the same                                                                                                  |
 | `serde`      | `=1.0.229` (`derive`)                                                                             | RFC-0009 §1 says "serde"; the latest 1.x on 2026-10-29                                                    |
 | `rust:1`     | digest `sha256:09027f873d45b8ecd1dc86f1fa13b7a62b875c961f017a0e331267b350430137` (`rustc 1.99.1`) | the toolchain                                                                                             |
 

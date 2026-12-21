@@ -17,6 +17,70 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Security — `serde_json` pin moves from `=1.0.151` to `=1.0.157`
+
+`cargo deny` has failed on `main` since the 2026-12-14 weekly supply-chain run, and Dependabot #196 fails the same check, because the workspace still resolves `serde_json` 1.0.151. That version is covered by RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. The patched crate on crates.io is 1.0.157.
+
+- **Pins:** `benchmarks/runner/Cargo.toml`, `benchmarks/probe/Cargo.toml`, the B1–B5 Rust references, `compiler/src/lower.rs` `PINS` (so `mz build` packages), and the `rust` arm sandbox (`Cargo.toml` and committed `Cargo.lock`) now pin `serde_json =1.0.157`. RFC-0011 §8, `benchmarks/arms/rust/README.md` and `benchmarks/prompts/rust-guide.md` name the new pin. The Leptos sandbox lockfile's transitive `serde_json` moves with them. `rust-guide.md` was re-counted with the Qwen tokenizer named in `BUDGET.md`: 2154 tokens, 8012 bytes, SHA-256 `d6ed67dca19807b9f76cb2e8c90169c93a8438c6167854e858d7076d6ffedcf3`.
+- Checked: `cargo deny --config deny.toml check` on the workspace and on each B1–B5 reference. No compiler language change, and nothing about Mzizi was measured.
+
+### Changed — `dtolnay/rust-toolchain` pins move to the commit `v1` now names
+
+`workflow audit` failed on this pull request because zizmor 1.30.1 reported five `ref-version-mismatch` findings: the workflows pin `dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1`, and tag `v1` now points at `d915a31d3cb64096b97269d1c7dd6373c82e7d31`. Dependabot #196 is the same bump.
+
+- **`.github/workflows/ci.yml`** (three uses), **`publish-compiler.yml`**, and **`supply-chain.yml`:** the pin is now `dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1`.
+- No compiler, language or benchmark change.
+
+### Changed — staging wording removed from comments (2026-11-28)
+
+Comments in the release and Dependabot workflows no longer describe a `staging` branch; the repo is trunk-based. No behaviour changes.
+
+### Changed — CI is trunk-based: Dependabot targets main and no workflow names staging (2026-11-28)
+
+Closes #191. This repo has no `staging` branch, so `target-branch: staging` pointed Dependabot at a branch that does not exist and its version-update runs errored.
+
+- **`.github/dependabot.yml`:** the `target-branch` line is gone; Dependabot opens its pull requests against the default branch.
+- **`.github/workflows/`:** `ci.yml`, `changelog.yml` and `supply-chain.yml` no longer list `staging` in their `branches:` triggers, and `staging-version.yml` (a workflow that ran on a branch that is gone) is deleted.
+- No compiler, language or benchmark change. Checked: the workflow files parse and the changelog check passes on this entry.
+
+### Changed — README says where `mz` is installed from (mzizi-cli 0.14.1, 2026-11-24)
+
+The released `mz` is built in mzizi-dev/mzizi-cli and installs with `npx @nyuchi/mzizi-cli`, `npm i -g @nyuchi/mzizi-cli` or `cargo install mzizi-cli --locked`. The README's new "Install mz" section says so, and "Try it" says the in-repo `cargo run --bin mz` is the compiler's own test driver. No code change. The in-repo binary stays until the compiler's integration tests (`compiler/tests/*.rs`, which spawn it) have a new home; that is an owner decision.
+
+### Changed — the user-facing `mz` is gone from this repo; a test-only `mz-driver` stays (owner, 2026-11-24)
+
+Closes #189. The one `mz` binary is released from mzizi-dev/mzizi-cli (npm `@nyuchi/mzizi-cli`, crates.io `mzizi-cli`).
+
+- **`compiler/Cargo.toml`:** the `[[bin]] mz` and the default `cli` feature are replaced by `[[bin]] mz-driver` behind a non-default `driver` feature, so `cargo install mzizi-lang-compiler` installs nothing. The 14 integration tests that spawn the binary declare `required-features = ["driver"]`.
+- **Tests, benchmark scripts, CI and docs** run `cargo run --features driver --bin mz-driver` (and `cargo test --features driver`) where they ran `--bin mz`. Historical result logs under `benchmarks/results/` are unchanged.
+- Checked: `cargo test --features driver` (694 passed), `cargo clippy --all-targets --features driver -D warnings`, `cargo fmt --check`. Not checked: the workspace CI jobs and the benchmark scripts end to end; CI runs them.
+
+### Added — the compiler can be published to crates.io (owner, 2026-11-23)
+
+Refs mzizi-dev/mzizi-cli#3 (the one `mz` binary lives in mzizi-cli and depends on this crate as a library).
+
+- **`compiler/Cargo.toml`:** `publish = false` is gone; repository, homepage, keywords and categories are set; `exclude = ["tests/**"]` (the tests read the repo's examples). The binary is behind a new `cli` feature, on by default, so this repo's CI and benchmarks still run `cargo run --bin mz`; mzizi-cli depends on the crate with default features off. Crate version stays `0.0.0` in the tree: the version comes from the release tag (see the workflow).
+- **`compiler/embedded/`:** copies of the examples and the badge primitive that `src/harness.rs` compiles in, because a crate tarball contains nothing outside its directory. `tests/embedded_in_sync.rs` fails when a copy drifts from the original. No behaviour change.
+- **`.github/workflows/publish-compiler.yml`:** manual only, dry run by default; writes the tag's version into the crate and publishes with the `release` environment's `CARGO_REGISTRY_TOKEN`. Nothing is published by merging this.
+- Checked: `cargo test` (all green), `cargo publish --dry-run` packages and verifies. Not checked: a real publish.
+
+### Changed — the contracts state the Bundu floor, 45px, not 48 (owner, 2026-11-19 and 2026-11-20)
+
+- **`primitives/button.mz`:** the column clause is `every button_size height at_least 45`, the touch floor, where it was `at_least 48`. The design heights stay pinned beside it: `button_size.sm height is 48` and `button_size.default height is 56` are unchanged, so the sizes are still held at 48 and 56. The contract comment now names the floor and the pins. `mz contract ../primitives/button.mz` still evaluates this clause and reports any size under 45.
+- **`primitives/input.mz`:** `every input_size height at_least 45` (was 48). Its `sm` size stays drawn at 48, the design height from its class.
+- **`examples/connectivity_bar.mz`:** the Retry button's `button "Retry" min_height 45` (was 48). Its class `min-h-[48px]` stays, the design height above the floor.
+- **`primitives/README.md`:** the paragraph on what contracts buy says the line holds the table to the 45px floor, and that the design heights are pinned separately. It no longer calls 48 the floor.
+- **`compiler/tests/primitives.rs`, `compiler/tests/contracts.rs`, `compiler/src/contract.rs` (doc comment), `benchmarks/harness/tests/button_diff.rs`, `benchmarks/runner/tests/fixtures/button_syntax_error.mz`:** the pinned clause text and the expected diagnostic (`` `sm` is 40, below 45 ``) move to 45. No test was removed, skipped or weakened: the same mutations are still caught, and the connectivity-bar mutation still fails at 44px.
+- Not changed, on purpose: the benchmark task spec and reference under `benchmarks/tasks/button/`, the `benchmarks/prompts/` guides, and the deliberately broken fixture `benchmarks/harness/tests/fixtures/button_broken.mz`. They are inputs to recorded runs or to the kill-criterion case, and changing them would change what those runs measured. Nothing under `benchmarks/results/` changed.
+- No compiler constant holds the floor, so no `mz` diagnostic code changed. Nothing measured: this is a rule the components are held to.
+
+### Changed — the Bundu touch floor is 45px, and 24px on desktop (owner, 2026-11-19)
+
+- **`primitives/button.mz` and `primitives/input.mz`:** the header comments state the floor as 45px on touch and 24px on desktop. The ruling replaces the registry's 49px touch and 28px desktop floors and this repo's 48px wording. The contracts were left at 48 by this bullet; the entry above moves their floor clauses to 45, and the 48 and 56 sizes stay pinned as design heights. `button.mz`'s `sm` stays 48px by design.
+- **`primitives/README.md`:** the paragraph on what contracts buy says the one `at_least 48` line holds the table to 48, above the 45px touch floor. It no longer calls 48 the floor.
+- **`compiler/tests/contracts.rs`, `compiler/tests/primitives.rs`, `benchmarks/harness/tests/button_diff.rs`, `benchmarks/runner/tests/fixtures/button_syntax_error.mz`:** comments and the fixture's header name the 45px touch floor and the 48px component sizes that sit above it. No assertion changed, and the fixture's deliberate syntax error is kept.
+- No compiler constant holds the floor, so no `mz` diagnostic, contract evaluation or test expectation changed. Nothing measured: the floor is a rule the components are held to, not a result.
+
 ## 2026-11-14
 
 ### Changed — release prep for 2026-11-14 (third)

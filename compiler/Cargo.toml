@@ -8,7 +8,13 @@ edition = "2024"
 # ceased to exist. The repo-level LICENSE has always been Apache-2.0; this makes
 # the crate metadata say so too.
 license = "Apache-2.0"
-publish = false
+repository = "https://github.com/mzizi-dev/mzizi"
+homepage = "https://mzizi.dev"
+keywords = ["mzizi", "compiler", "language", "agent"]
+categories = ["compilers", "development-tools"]
+# The integration tests read the repo's examples and primitives from outside this directory, so
+# they cannot run from the packaged tarball.
+exclude = ["tests/**"]
 description = "The Mzizi compiler, `mz` (Phase 0 prototype): lexer, recovering parser, name and type resolver, the agent NDJSON diagnostic protocol with exact fixes, contract evaluation, the content-addressed IR, lowering of a `service` to a local Rust + axum package, and `mz run`, which lowers a `program` in RFC-0013's foundation slice to a dependency-free Rust package and runs it. No component lowers yet (RFC-0001, RFC-0003, RFC-0006, RFC-0008, RFC-0011, RFC-0013)."
 
 # No dependencies, deliberately. The house convention across the Rust crates is to
@@ -17,9 +23,89 @@ description = "The Mzizi compiler, `mz` (Phase 0 prototype): lexer, recovering p
 # should not start life with a dependency tree to build first.
 [dependencies]
 
+# The user-facing `mz` command lives in mzizi-dev/mzizi-cli, which depends on this crate as a
+# library. What stays here is `mz-driver`, a test-only binary the compiler's own integration
+# tests and the benchmark scripts spawn. It sits behind the non-default `driver` feature, so
+# `cargo install mzizi-lang-compiler` installs nothing and a plain `cargo build` skips it. Run
+# the tests with `cargo test --features driver`; the tests that need it are skipped without.
+[features]
+default = []
+driver = []
+
 [[bin]]
-name = "mz"
+name = "mz-driver"
 path = "src/main.rs"
+required-features = ["driver"]
+
+[[test]]
+name = "components"
+path = "tests/components.rs"
+required-features = ["driver"]
+
+[[test]]
+name = "contracts"
+path = "tests/contracts.rs"
+required-features = ["driver"]
+
+[[test]]
+name = "directory"
+path = "tests/directory.rs"
+required-features = ["driver"]
+
+[[test]]
+name = "fix"
+path = "tests/fix.rs"
+required-features = ["driver"]
+
+[[test]]
+name = "harness"
+path = "tests/harness.rs"
+required-features = ["driver"]
+
+[[test]]
+name = "lower"
+path = "tests/lower.rs"
+required-features = ["driver"]
+
+[[test]]
+name = "program"
+path = "tests/program.rs"
+required-features = ["driver"]
+
+[[test]]
+name = "program_collections"
+path = "tests/program_collections.rs"
+required-features = ["driver"]
+
+[[test]]
+name = "program_control"
+path = "tests/program_control.rs"
+required-features = ["driver"]
+
+[[test]]
+name = "program_errors"
+path = "tests/program_errors.rs"
+required-features = ["driver"]
+
+[[test]]
+name = "program_fn_values"
+path = "tests/program_fn_values.rs"
+required-features = ["driver"]
+
+[[test]]
+name = "program_numbers"
+path = "tests/program_numbers.rs"
+required-features = ["driver"]
+
+[[test]]
+name = "program_records"
+path = "tests/program_records.rs"
+required-features = ["driver"]
+
+[[test]]
+name = "program_text"
+path = "tests/program_text.rs"
+required-features = ["driver"]
 
 [lib]
 name = "mzizi_lang_compiler"

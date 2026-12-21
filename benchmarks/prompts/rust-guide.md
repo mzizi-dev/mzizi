@@ -9,7 +9,7 @@ requests. If a construct is not shown here, use what you know of Rust, axum and 
 
 - One file, edition 2024. The crates are `axum` (0.8.9), `tokio` (1.53.3, features
   `rt-multi-thread`, `macros`, `net`), `serde` (1.0.229, with `derive`) and `serde_json`
-  (1.0.151), plus `std`. No other crate exists, and you cannot add one.
+  (1.0.157), plus `std`. No other crate exists, and you cannot add one.
 - `#[tokio::main] async fn main()` builds a `Router`, binds a listener to `0.0.0.0` on the
   port in the `PORT` environment variable, and calls `axum::serve(listener, app).await`.
 - Use `use axum::{...}` at the top. `main` must not return before the server stops.
