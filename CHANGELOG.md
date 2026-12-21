@@ -17,6 +17,13 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Security — `serde_json` pin moves from `=1.0.151` to `=1.0.157`
+
+`cargo deny` has failed on `main` since the 2026-12-14 weekly supply-chain run, and Dependabot #196 fails the same check, because the workspace still resolves `serde_json` 1.0.151. That version is covered by RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. The patched crate on crates.io is 1.0.157.
+
+- **Pins:** `benchmarks/runner/Cargo.toml`, `benchmarks/probe/Cargo.toml`, the B1–B5 Rust references, `compiler/src/lower.rs` `PINS` (so `mz build` packages), and the `rust` arm sandbox (`Cargo.toml` and committed `Cargo.lock`) now pin `serde_json =1.0.157`. RFC-0011 §8, `benchmarks/arms/rust/README.md` and `benchmarks/prompts/rust-guide.md` name the new pin. The Leptos sandbox lockfile's transitive `serde_json` moves with them. `rust-guide.md` was re-counted with the Qwen tokenizer named in `BUDGET.md`: 2154 tokens, 8012 bytes, SHA-256 `d6ed67dca19807b9f76cb2e8c90169c93a8438c6167854e858d7076d6ffedcf3`.
+- Checked: `cargo deny --config deny.toml check` on the workspace and on each B1–B5 reference. No compiler language change, and nothing about Mzizi was measured.
+
 ### Changed — staging wording removed from comments (2026-11-28)
 
 Comments in the release and Dependabot workflows no longer describe a `staging` branch; the repo is trunk-based. No behaviour changes.

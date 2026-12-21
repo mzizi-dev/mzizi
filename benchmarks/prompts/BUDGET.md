@@ -30,7 +30,7 @@ worked example is a weather-station service, the same one in every language, and
 | `python`   | `python-guide.md`   | 2160   | -2.3%          | 8364  | `b0fabc39705553a1cd4b675c2658e77ab8f388b852ab44805d2662fae3939de0` |
 | `go`       | `go-guide.md`       | 2208   | -0.1%          | 8209  | `c1beb893c18860e83744418ff9c93d971da08ee1beb86e213d8a68e3995ac170` |
 | `cpp`      | `cpp-guide.md`      | 2202   | -0.4%          | 7924  | `da5985bc90f96f613fa43928ad29c2f6630966905d2dff39b05afb008a75036e` |
-| `rust`     | `rust-guide.md`     | 2154   | -2.5%          | 8012  | `f92c1d63dbd5c74d09af6e8b58dd9084adc9a6cd2733be9d9d5623ab6920ad6a` |
+| `rust`     | `rust-guide.md`     | 2154   | -2.5%          | 8012  | `d6ed67dca19807b9f76cb2e8c90169c93a8438c6167854e858d7076d6ffedcf3` |
 
 The largest backend guide is 2.6% larger than the smallest, counted with the tokenizer below.
 Bytes differ more than tokens do (7,861 to 8,364) because the languages tokenise differently;
