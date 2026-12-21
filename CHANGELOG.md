@@ -24,6 +24,13 @@ carry no pull request number.
 - **Pins:** `benchmarks/runner/Cargo.toml`, `benchmarks/probe/Cargo.toml`, the B1–B5 Rust references, `compiler/src/lower.rs` `PINS` (so `mz build` packages), and the `rust` arm sandbox (`Cargo.toml` and committed `Cargo.lock`) now pin `serde_json =1.0.157`. RFC-0011 §8, `benchmarks/arms/rust/README.md` and `benchmarks/prompts/rust-guide.md` name the new pin. The Leptos sandbox lockfile's transitive `serde_json` moves with them. `rust-guide.md` was re-counted with the Qwen tokenizer named in `BUDGET.md`: 2154 tokens, 8012 bytes, SHA-256 `d6ed67dca19807b9f76cb2e8c90169c93a8438c6167854e858d7076d6ffedcf3`.
 - Checked: `cargo deny --config deny.toml check` on the workspace and on each B1–B5 reference. No compiler language change, and nothing about Mzizi was measured.
 
+### Changed — `dtolnay/rust-toolchain` pins move to the commit `v1` now names
+
+`workflow audit` failed on this pull request because zizmor 1.30.1 reported five `ref-version-mismatch` findings: the workflows pin `dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1`, and tag `v1` now points at `d915a31d3cb64096b97269d1c7dd6373c82e7d31`. Dependabot #196 is the same bump.
+
+- **`.github/workflows/ci.yml`** (three uses), **`publish-compiler.yml`**, and **`supply-chain.yml`:** the pin is now `dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1`.
+- No compiler, language or benchmark change.
+
 ### Changed — staging wording removed from comments (2026-11-28)
 
 Comments in the release and Dependabot workflows no longer describe a `staging` branch; the repo is trunk-based. No behaviour changes.
