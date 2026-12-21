@@ -17,6 +17,12 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Added — pull request template (org standard)
+
+`.github/PULL_REQUEST_TEMPLATE.md` now gives new pull requests the org-standard sections: summary, linked issue(s), type of change, breaking change, testing and checklist. It was proposed by the org bootstrap, which adds standard files a repository is missing.
+
+- No compiler, language, diagnostic or benchmark change, and nothing about Mzizi was measured.
+
 ### Security — `serde_json` pin moves from `=1.0.151` to `=1.0.157`
 
 `cargo deny` has failed on `main` since the 2026-12-14 weekly supply-chain run, and Dependabot #196 fails the same check, because the workspace still resolves `serde_json` 1.0.151. That version is covered by RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. The patched crate on crates.io is 1.0.157.
