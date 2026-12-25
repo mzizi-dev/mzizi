@@ -17,6 +17,13 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Changed — RFC-0014 owner decisions for modules and typed interop (#110)
+
+The owner approved Q1–3 and Q9–12: flat qualified modules, explicit exports,
+exact-pinned typed Rust companions without unsafe code, explicit first-fetch
+for external crates, and deferral of C ABI. Other Tier 2 decisions and Phase 0
+remain gated. No compiler behavior or benchmark claim changes in this entry.
+
 ### Added — pull request template (org standard)
 
 `.github/PULL_REQUEST_TEMPLATE.md` now gives new pull requests the org-standard sections: summary, linked issue(s), type of change, breaking change, testing and checklist. It was proposed by the org bootstrap, which adds standard files a repository is missing.
