@@ -17,6 +17,14 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Changed — roadmap index links current language and integration work
+
+The canonical roadmap now distinguishes the implemented native program and service
+lowering from unbuilt P1–P6 capabilities, links the existing M2, language research,
+component-first and Living Laboratory tracking, and corrects the superseded roadmap
+repository's archive status. Its unresolved decisions and Phase 0 measurement gate
+remain unchanged. No language behaviour, benchmark result or capability changed.
+
 ### Added — pull request template (org standard)
 
 `.github/PULL_REQUEST_TEMPLATE.md` now gives new pull requests the org-standard sections: summary, linked issue(s), type of change, breaking change, testing and checklist. It was proposed by the org bootstrap, which adds standard files a repository is missing.
