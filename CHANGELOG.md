@@ -17,6 +17,15 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Added — Tier 2 source-project loader foundation (#110)
+
+The first Wave 1 component loads an entry and its flat sibling import closure,
+retains original source spans, sorts files and diagnostics, deduplicates shared
+imports and reports import cycles and invalid targets. Seven real-filesystem
+regressions cover success, failures and symlink rejection. This is internal
+compiler groundwork: parser, visibility, qualified types, check/build/run and
+Rust lowering are not yet connected; P1/P4/P5 stay incomplete.
+
 ### Changed — RFC-0014 owner decisions for modules and typed interop (#110)
 
 The owner approved Q1–3 and Q9–12: flat qualified modules, explicit exports,

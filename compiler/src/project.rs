@@ -1,0 +1,410 @@
+//! RFC-0014 §1.4: the flat, import-driven source closure.
+//!
+//! This is the loader foundation for Wave 1, not a multi-file checker. The
+//! parser will still check bodies, visibility and qualified names. This module
+//! never interprets a crate import or reads an unrelated directory entry.
+
+use std::{
+    collections::{BTreeMap, BTreeSet},
+    fs, io,
+    path::{Path, PathBuf},
+};
+
+use crate::{
+    diagnostic::{Confidence, Fix, Span},
+    lex::{self, Tok, Token},
+};
+
+/// A source file's declaration kind.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum FileKind {
+    /// An executable entry point.
+    Program,
+    /// A sibling module.
+    Module,
+}
+
+/// A valid flat import and its location in the importing file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Import {
+    /// The sibling's declaration name, without the suffix.
+    pub name: String,
+    /// The span of the imported name.
+    pub span: Span,
+}
+
+/// Source retained with original coordinates for the later parser/checker.
+#[derive(Clone, Debug)]
+pub struct SourceFile {
+    /// File name relative to the entry directory.
+    pub file: String,
+    /// The declared name.
+    pub name: String,
+    /// The declared kind.
+    pub kind: FileKind,
+    /// Exact source, without rewriting or concatenation.
+    pub source: String,
+    /// Header imports in source order.
+    pub imports: Vec<Import>,
+}
+
+/// Closure failures. These are deliberately internal to the loader API:
+/// the Wave 1 front end will map them to RFC-0014 diagnostic entries together
+/// with the harness and actual check/build/run commands.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum LoadErrorKind {
+    /// Invalid or missing file declaration.
+    Declaration,
+    /// Invalid, missing or unreadable sibling import.
+    Import,
+    /// Cycle in the module graph.
+    Cycle,
+    /// An executable program used as an imported module.
+    ProgramImport,
+    /// A repeated import in one file.
+    DuplicateImport,
+}
+
+/// A loader failure with source coordinates and an optional repair.
+#[derive(Clone, Debug, PartialEq)]
+pub struct LoadError {
+    /// Category used by the front end to choose its registered diagnostic.
+    pub kind: LoadErrorKind,
+    /// Entry-relative file name.
+    pub file: String,
+    /// Source span.
+    pub span: Span,
+    /// Failure explanation.
+    pub say: String,
+    /// Optional suggestion, never an automatic rewrite.
+    pub fix: Option<Fix>,
+}
+
+impl LoadError {
+    fn error(kind: LoadErrorKind, file: &str, span: Span, say: impl Into<String>) -> Self {
+        Self {
+            kind,
+            file: file.to_owned(),
+            span,
+            say: say.into(),
+            fix: None,
+        }
+    }
+
+    fn with_fix(mut self, span: Span, replace: String, confidence: Confidence) -> Self {
+        self.fix = Some(Fix {
+            span,
+            replace,
+            confidence,
+        });
+        self
+    }
+}
+
+/// Loaded files in entry-first order, with diagnostics from closure loading.
+#[derive(Debug)]
+pub struct Project {
+    /// Entry's relative file name.
+    pub entry: String,
+    /// Entry followed by the other loaded files in alphabetical order.
+    pub files: Vec<SourceFile>,
+    /// Closure diagnostics (not the eventual body diagnostics).
+    pub diagnostics: Vec<LoadError>,
+}
+
+fn flat_name(name: &str) -> bool {
+    !name.is_empty()
+        && name.as_bytes()[0].is_ascii_lowercase()
+        && name
+            .bytes()
+            .all(|b| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'_')
+        && !matches!(name, "crate" | "self" | "super" | "std" | "core" | "alloc")
+        && !lex::KEYWORDS.contains(&name)
+}
+
+fn ident(token: &Token) -> Option<&str> {
+    match &token.kind {
+        Tok::Ident(word) => Some(word),
+        _ => None,
+    }
+}
+
+fn is_line_content(t: &Token) -> bool {
+    !matches!(t.kind, Tok::Doc(_) | Tok::Newline | Tok::Eof)
+}
+
+/// Parse only the declaration and the contiguous import header. Keep the actual
+/// lexer and spans, rather than treating arbitrary body text as a file path.
+fn header(file: &str, source: String, diagnostics: &mut Vec<LoadError>) -> Option<SourceFile> {
+    let (tokens, lex_errors) = lex::lex_fragment(&source, file);
+    let mut lines = tokens
+        .split(|t| matches!(t.kind, Tok::Newline))
+        .filter(|line| line.iter().any(is_line_content));
+    let line = lines.next()?;
+    let kind = match line.first().and_then(ident) {
+        Some("program") => FileKind::Program,
+        Some("module") => FileKind::Module,
+        _ => {
+            diagnostics.push(LoadError::error(
+                LoadErrorKind::Declaration,
+                file,
+                line[0].span,
+                "expected a program or module declaration",
+            ));
+            return None;
+        }
+    };
+    let Some(name_token) = line.get(1) else {
+        diagnostics.push(LoadError::error(
+            LoadErrorKind::Declaration,
+            file,
+            line[0].span,
+            "declaration needs a file name",
+        ));
+        return None;
+    };
+    let name = ident(name_token).unwrap_or_default();
+    let stem = file.strip_suffix(".mz");
+    let declaration_is_clean = !lex_errors
+        .iter()
+        .any(|d| d.span.start_line == line[0].span.start_line);
+    if !declaration_is_clean
+        || line.iter().filter(|t| is_line_content(t)).count() != 2
+        || stem != Some(name)
+        || !flat_name(name)
+    {
+        diagnostics.push(LoadError::error(
+            LoadErrorKind::Declaration,
+            file,
+            name_token.span,
+            format!("declaration must match a flat, permitted file name: `{file}`"),
+        ));
+        return None;
+    }
+    let name = name.to_owned();
+    let mut imports = Vec::new();
+    let mut seen = BTreeSet::new();
+    for line in lines {
+        if line.first().and_then(ident) != Some("import") {
+            break;
+        }
+        let span = line.get(1).unwrap_or(&line[0]).span;
+        let import_name = line.get(1).and_then(ident);
+        let clean = !lex_errors
+            .iter()
+            .any(|d| d.span.start_line == line[0].span.start_line);
+        match import_name {
+            Some(m)
+                if flat_name(m)
+                    && clean
+                    && line.iter().filter(|t| is_line_content(t)).count() == 2 =>
+            {
+                if seen.insert(m.to_owned()) {
+                    imports.push(Import {
+                        name: m.to_owned(),
+                        span,
+                    });
+                } else {
+                    diagnostics.push(LoadError::error(
+                        LoadErrorKind::DuplicateImport,
+                        file,
+                        span,
+                        format!("module `{m}` is imported twice"),
+                    ));
+                }
+            }
+            _ => diagnostics.push(LoadError::error(
+                LoadErrorKind::Import,
+                file,
+                span,
+                "expected a flat sibling module name in import",
+            )),
+        }
+    }
+    Some(SourceFile {
+        file: file.to_owned(),
+        name,
+        kind,
+        source,
+        imports,
+    })
+}
+
+/// Suggest a nearby regular sibling by name only. Never read its contents.
+fn missing_import(parent: &Path, from: &str, import: &Import) -> LoadError {
+    let mut diagnostic = LoadError::error(
+        LoadErrorKind::Import,
+        from,
+        import.span,
+        format!("no readable sibling module `{}.mz`", import.name),
+    );
+    let mut names: Vec<String> = fs::read_dir(parent)
+        .into_iter()
+        .flatten()
+        .filter_map(Result::ok)
+        .filter(|entry| entry.file_type().is_ok_and(|kind| kind.is_file()))
+        .filter_map(|entry| entry.file_name().into_string().ok())
+        .filter_map(|file| file.strip_suffix(".mz").map(str::to_owned))
+        .filter(|name| flat_name(name))
+        .collect();
+    names.sort();
+    if let Some((name, _)) = crate::resolve::nearest(&import.name, names.iter().map(String::as_str))
+    {
+        diagnostic = diagnostic.with_fix(import.span, name, Confidence::Guess);
+    }
+    diagnostic
+}
+
+fn cycle_chain(stack: &[(String, usize)], target: &str) -> Option<Vec<String>> {
+    let start = stack.iter().position(|(name, _)| name == target)?;
+    let mut chain: Vec<String> = stack[start..].iter().map(|(n, _)| n.clone()).collect();
+    let first = chain.iter().enumerate().min_by_key(|(_, name)| *name)?.0;
+    chain.rotate_left(first);
+    Some(chain)
+}
+
+/// Read an entry and every valid transitive sibling import, without traversing
+/// symlinks as module entries or looking outside the entry's directory.
+///
+/// Entry I/O errors are returned to the caller. Import failures are attached to
+/// the importing file. An explicit stack avoids unbounded recursion on long
+/// import chains. No generated code or feature is executed by loading.
+pub fn load(entry: &Path) -> io::Result<Project> {
+    let root = entry.canonicalize()?;
+    let parent = root
+        .parent()
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "entry has no directory"))?;
+    let file = root
+        .file_name()
+        .and_then(|n| n.to_str())
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidInput, "entry has no UTF-8 name"))?
+        .to_owned();
+    let mut diagnostics = Vec::new();
+    let source = fs::read_to_string(&root)?;
+    let Some(first) = header(&file, source, &mut diagnostics) else {
+        if diagnostics.is_empty() {
+            diagnostics.push(LoadError::error(
+                LoadErrorKind::Declaration,
+                &file,
+                Span::single(1, 1, 0),
+                "missing program or module declaration",
+            ));
+        }
+        return Ok(Project {
+            entry: file,
+            files: vec![],
+            diagnostics,
+        });
+    };
+    let entry_name = first.name.clone();
+    let mut files = BTreeMap::from([(entry_name.clone(), first)]);
+    let mut stack = vec![(entry_name.clone(), 0usize)];
+    let mut attempted = BTreeSet::from([entry_name.clone()]);
+    let mut cycles = BTreeSet::new();
+    while let Some((current, index)) = stack.last_mut() {
+        let importing = &files[current];
+        let Some(import) = importing.imports.get(*index).cloned() else {
+            stack.pop();
+            continue;
+        };
+        *index += 1;
+        let from = importing.file.clone();
+        // A program is never importable, including when it is the entry.
+        if files
+            .get(&import.name)
+            .is_some_and(|f| f.kind == FileKind::Program)
+        {
+            diagnostics.push(LoadError::error(
+                LoadErrorKind::ProgramImport,
+                &from,
+                import.span,
+                format!("program `{}` cannot be imported", import.name),
+            ));
+            continue;
+        }
+        if let Some(chain) = cycle_chain(&stack, &import.name) {
+            if cycles.insert(chain.clone()) {
+                let mut display = chain.join(" -> ");
+                display.push_str(" -> ");
+                display.push_str(&chain[0]);
+                diagnostics.push(LoadError::error(
+                    LoadErrorKind::Cycle,
+                    &from,
+                    import.span,
+                    format!("import cycle: {display}"),
+                ));
+            }
+            continue;
+        }
+        if !attempted.insert(import.name.clone()) {
+            // A shared dependency is loaded once; if it failed, its original
+            // diagnostic already identifies the source/import.
+            continue;
+        }
+        let name = format!("{}.mz", import.name);
+        let path: PathBuf = parent.join(&name);
+        let read = fs::symlink_metadata(&path).and_then(|m| {
+            if m.file_type().is_file() {
+                fs::read_to_string(&path)
+            } else {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "module must be a regular sibling file",
+                ))
+            }
+        });
+        let source = match read {
+            Ok(source) => source,
+            Err(_) => {
+                diagnostics.push(missing_import(parent, &from, &import));
+                continue;
+            }
+        };
+        let Some(loaded) = header(&name, source, &mut diagnostics) else {
+            if !diagnostics.iter().any(|d| d.file == name) {
+                diagnostics.push(LoadError::error(
+                    LoadErrorKind::Declaration,
+                    &name,
+                    Span::single(1, 1, 0),
+                    "missing module declaration",
+                ));
+            }
+            continue;
+        };
+        if loaded.kind != FileKind::Module {
+            diagnostics.push(LoadError::error(
+                LoadErrorKind::ProgramImport,
+                &from,
+                import.span,
+                format!("program `{name}` cannot be imported"),
+            ));
+            continue;
+        }
+        let imported = loaded.name.clone();
+        files.insert(imported.clone(), loaded);
+        stack.push((imported, 0));
+    }
+    diagnostics.sort_by(|a, b| {
+        (
+            a.file != file,
+            &a.file,
+            a.span.start_line,
+            a.span.start_col,
+            a.kind,
+        )
+            .cmp(&(
+                b.file != file,
+                &b.file,
+                b.span.start_line,
+                b.span.start_col,
+                b.kind,
+            ))
+    });
+    let first = files.remove(&entry_name).expect("entry retained");
+    let files = std::iter::once(first).chain(files.into_values()).collect();
+    Ok(Project {
+        entry: file,
+        files,
+        diagnostics,
+    })
+}
