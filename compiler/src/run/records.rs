@@ -31,11 +31,18 @@ impl Lower<'_> {
         let rust = rust.clone();
         let _ = writeln!(
             out,
-            "\n// record {}\n#[derive(Clone, Debug, PartialEq)]\nstruct {rust} {{",
-            r.name
+            "\n// record {}\n#[derive(Clone, Debug, PartialEq)]\n{}struct {rust} {{",
+            r.name,
+            self.visibility(&r.name)
         );
         for f in &r.fields {
-            let _ = writeln!(out, "    {}: {},", ident(&f.name), self.rust_type(f.ty.ty));
+            let _ = writeln!(
+                out,
+                "    {}{}: {},",
+                self.visibility(&r.name),
+                ident(&f.name),
+                self.rust_type(f.ty.ty)
+            );
         }
         out.push_str("}\n");
         let _ = writeln!(out, "\nimpl {rust} {{");
@@ -91,8 +98,9 @@ impl Lower<'_> {
         let comma = if params.is_empty() { "" } else { ", " };
         let _ = writeln!(
             out,
-            "\n    // {}\n    fn {}(&self{comma}{}){ret} {{",
+            "\n    // {}\n    {}fn {}(&self{comma}{}){ret} {{",
             m.signature(),
+            self.visibility(&r.name),
             method_ident(&m.name),
             params.join(", ")
         );
@@ -111,7 +119,15 @@ impl Lower<'_> {
             self.types.insert(f.name.clone(), f.ty.ty);
         }
         // The parameter's name is reserved (`mz_`), so no field of the record can shadow it.
-        let _ = writeln!(out, "\n    fn mz_check(&self, mz_at: &MzAt) {{");
+        let _ = writeln!(
+            out,
+            "\n    {}fn mz_check(&self, mz_at: &MzAt) {{",
+            if self.exports.contains(&r.name) {
+                "pub(crate) "
+            } else {
+                ""
+            }
+        );
         for f in &r.fields {
             let _ = writeln!(
                 out,

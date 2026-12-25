@@ -127,8 +127,9 @@ impl Lower<'_> {
         };
         let _ = writeln!(
             out,
-            "\n// enum {}\n#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]\nenum {rust} {{",
-            e.name
+            "\n// enum {}\n#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]\n{}enum {rust} {{",
+            e.name,
+            self.visibility(&e.name)
         );
         for v in &e.variants {
             let _ = writeln!(

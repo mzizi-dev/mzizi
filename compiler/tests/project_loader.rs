@@ -583,3 +583,258 @@ fn imported_namespace_cannot_be_shadowed_by_a_parameter_or_local() {
         "{errors:?}"
     );
 }
+
+#[test]
+fn real_rust_modules_build_and_run_with_one_runtime_and_public_exports() {
+    use mzizi_lang_compiler::run::{build, lower_project, write};
+    let d = Fixture::new();
+    d.write("app.mz","program app\n import geo\n import other\n fn main\n   let p: geo.point = geo.point(x = 3.0)\n   let q: other.point = other.point(x = 2.0)\n   print(geo.measure(p))\n   print(p.double())\n   print(q.x)\n   print(geo.direction.north)\n end fn main\nend program app\n");
+    d.write("geo.mz","module geo\n import arithmetic\n public record point\n   field x: float\n   fn double: float\n     return self.x * 2.0\n   end fn double\n end\n public enum direction\n   north\n   south\n end\n public fn measure(p: point): float\n   return arithmetic.twice(p.x) + scale()\n end fn measure\n fn scale: float\n   return 1.0\n end fn scale\nend module geo\n");
+    d.write(
+        "other.mz",
+        "module other\n public record point\n   field x: float\n end\nend module other\n",
+    );
+    d.write("arithmetic.mz","module arithmetic\n public fn twice(x: float): float\n   return x * 2.0\n end fn twice\nend module arithmetic\n");
+    let project = d.load("app.mz");
+    let package = lower_project(&project).unwrap();
+    assert_eq!(package, lower_project(&project).unwrap());
+    assert_eq!(
+        package
+            .files
+            .iter()
+            .filter(|(_, src)| src.contains("fn mz_trap("))
+            .count(),
+        1
+    );
+    let geo = package
+        .files
+        .iter()
+        .find(|(leaf, _)| leaf == "src/geo.rs")
+        .unwrap();
+    assert!(
+        geo.1.contains("pub struct Point")
+            && geo.1.contains("pub fn measure")
+            && geo.1.contains("pub fn m_double")
+            && geo.1.contains("\nfn scale(")
+    );
+    assert!(geo.1.contains("crate::arithmetic::twice"));
+    let target = d.path("package");
+    write(&package, &target).unwrap();
+    let binary = build(&package, &target, false).unwrap();
+    let output = std::process::Command::new(binary).output().unwrap();
+    assert!(output.status.success(), "{:?}", output);
+    assert_eq!(
+        String::from_utf8(output.stdout).unwrap(),
+        "7.0\n6.0\n2.0\nnorth\n"
+    );
+}
+
+#[test]
+fn generated_module_trap_reports_origin_and_private_imports_never_lower() {
+    use mzizi_lang_compiler::run::{ProjectLowerError, build, lower_project, write};
+    let d = Fixture::new();
+    d.write("app.mz","program app\n import lib\n fn main\n   print(lib.divide(0))\n end fn main\nend program app\n");
+    d.write("lib.mz","module lib\n public fn divide(n: int): int\n   return 1 / n\n end fn divide\n fn hidden: int\n   return 1\n end fn hidden\nend module lib\n");
+    let package = lower_project(&d.load("app.mz")).unwrap();
+    let target = d.path("package");
+    write(&package, &target).unwrap();
+    let output = std::process::Command::new(build(&package, &target, false).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.code(), Some(101));
+    assert!(
+        String::from_utf8(output.stderr)
+            .unwrap()
+            .contains("MZ0991 at lib.mz:3:")
+    );
+    d.write("app.mz","program app\n import lib\n fn main\n   print(lib.hidden())\n end fn main\nend program app\n");
+    assert!(matches!(
+        lower_project(&d.load("app.mz")),
+        Err(ProjectLowerError::Check(_))
+    ));
+}
+
+#[test]
+fn project_manifest_removes_only_unmodified_stale_generated_files() {
+    use mzizi_lang_compiler::run::{lower_project, write};
+    let d = Fixture::new();
+    d.write("app.mz","program app\n import unused\n import edited\n fn main\n   print(1)\n end fn main\nend program app\n");
+    d.write(
+        "unused.mz",
+        "module unused\n public fn value: int\n   return 1\n end fn value\nend module unused\n",
+    );
+    d.write(
+        "edited.mz",
+        "module edited\n public fn other: int\n   return 2\n end fn other\nend module edited\n",
+    );
+    let out = d.path("package");
+    let first = lower_project(&d.load("app.mz")).unwrap();
+    write(&first, &out).unwrap();
+    assert!(out.join("mz-manifest.txt").exists());
+    fs::write(out.join("src/notes.rs"), "unrelated").unwrap();
+    fs::write(out.join("src/edited.rs"), "hand edited").unwrap();
+    d.write(
+        "app.mz",
+        "program app\n fn main\n   print(1)\n end fn main\nend program app\n",
+    );
+    let second = lower_project(&d.load("app.mz")).unwrap();
+    write(&second, &out).unwrap();
+    assert!(!out.join("src/unused.rs").exists());
+    assert_eq!(
+        fs::read_to_string(out.join("src/edited.rs")).unwrap(),
+        "hand edited"
+    );
+    assert_eq!(
+        fs::read_to_string(out.join("src/notes.rs")).unwrap(),
+        "unrelated"
+    );
+    let expected = second
+        .files
+        .iter()
+        .find(|(n, _)| n == "mz-manifest.txt")
+        .unwrap()
+        .1
+        .as_str();
+    assert_eq!(
+        fs::read_to_string(out.join("mz-manifest.txt")).unwrap(),
+        expected
+    );
+    write(&second, &out).unwrap();
+}
+
+#[test]
+fn project_manifest_rejects_traversal_and_unowned_output() {
+    use mzizi_lang_compiler::run::{lower_project, write};
+    let d = Fixture::new();
+    d.write(
+        "app.mz",
+        "program app\n fn main\n   print(1)\n end fn main\nend program app\n",
+    );
+    let p = lower_project(&d.load("app.mz")).unwrap();
+    let out = d.path("package");
+    fs::create_dir_all(out.join("src")).unwrap();
+    fs::write(out.join("src/main.rs"), "foreign").unwrap();
+    assert!(write(&p, &out).is_err());
+    assert_eq!(
+        fs::read_to_string(out.join("src/main.rs")).unwrap(),
+        "foreign"
+    );
+    assert!(!out.join("Cargo.toml").exists());
+    let sentinel = d.path("sentinel");
+    fs::write(&sentinel, "keep").unwrap();
+    fs::write(
+        out.join("mz-manifest.txt"),
+        format!("mz-generated-files-v1\n{}\t../sentinel\n", "0".repeat(64)),
+    )
+    .unwrap();
+    assert!(write(&p, &out).is_err());
+    assert_eq!(fs::read_to_string(sentinel).unwrap(), "keep");
+}
+
+#[cfg(unix)]
+#[test]
+fn project_manifest_refuses_symlinked_output_children() {
+    use mzizi_lang_compiler::run::{lower_project, write};
+    let d = Fixture::new();
+    d.write(
+        "app.mz",
+        "program app\n fn main\n   print(1)\n end fn main\nend program app\n",
+    );
+    let p = lower_project(&d.load("app.mz")).unwrap();
+    let out = d.path("package");
+    fs::create_dir_all(&out).unwrap();
+    let other = Fixture::new();
+    std::os::unix::fs::symlink(&other.0, out.join("src")).unwrap();
+    assert!(write(&p, &out).is_err());
+    assert!(!other.path("main.rs").exists());
+    assert!(!out.join("Cargo.toml").exists());
+}
+
+#[test]
+fn reserved_cargo_module_names_have_distinct_real_files() {
+    use mzizi_lang_compiler::run::{build, lower_project, write};
+    let d = Fixture::new();
+    d.write("app.mz","program app\n import lib\n fn main\n   print(lib.value())\n end fn main\nend program app\n");
+    d.write(
+        "lib.mz",
+        "module lib\n import main\n public fn value: int\n   return 3 + main.value()\n end fn value\nend module lib\n",
+    );
+    d.write(
+        "main.mz",
+        "module main\n public fn value: int\n   return 4\n end fn value\nend module main\n",
+    );
+    let p = lower_project(&d.load("app.mz")).unwrap();
+    assert!(p.files.iter().any(|(n, _)| n == "src/modules/main.rs"));
+    assert!(p.files.iter().any(|(n, _)| n == "src/modules/lib.rs"));
+    let out = d.path("package");
+    write(&p, &out).unwrap();
+    let output = std::process::Command::new(build(&p, &out, false).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(output.stdout, b"7\n");
+}
+
+#[test]
+fn transitive_public_nominal_return_is_inferred_but_not_implicitly_imported() {
+    use mzizi_lang_compiler::run::{ProjectLowerError, build, lower_project, write};
+    let d = Fixture::new();
+    d.write("app.mz","program app\n import factory\n fn main\n   let p = factory.make()\n   print(p.x)\n end fn main\nend program app\n");
+    d.write("factory.mz","module factory\n import geo\n public fn make: geo.point\n   return geo.point(x = 3.0)\n end fn make\nend module factory\n");
+    d.write(
+        "geo.mz",
+        "module geo\n public record point\n   field x: float\n end\nend module geo\n",
+    );
+    let p = lower_project(&d.load("app.mz")).unwrap();
+    let out = d.path("package");
+    write(&p, &out).unwrap();
+    let result = std::process::Command::new(build(&p, &out, false).unwrap())
+        .output()
+        .unwrap();
+    assert_eq!(result.stdout, b"3.0\n");
+    d.write("app.mz","program app\n import factory\n fn main\n   let p: geo.point = factory.make()\n   print(p.x)\n end fn main\nend program app\n");
+    assert!(matches!(
+        lower_project(&d.load("app.mz")),
+        Err(ProjectLowerError::Check(_))
+    ));
+}
+
+#[test]
+fn public_surface_cannot_expose_private_nominal_type() {
+    use mzizi_lang_compiler::{
+        project::BodyCheckError,
+        run::{ProjectLowerError, lower_project},
+    };
+    let d = Fixture::new();
+    d.write(
+        "app.mz",
+        "program app\n import factory\n fn main\n   print(1)\n end fn main\nend program app\n",
+    );
+    d.write("factory.mz","module factory\n record hidden\n   field x: float\n end\n public fn make: hidden\n   return hidden(x = 1.0)\n end fn make\nend module factory\n");
+    assert!(matches!(
+        lower_project(&d.load("app.mz")),
+        Err(ProjectLowerError::Check(BodyCheckError::PrivateSurface))
+    ));
+}
+
+#[cfg(unix)]
+#[test]
+fn updating_a_generated_file_does_not_modify_an_unrelated_hard_link() {
+    use mzizi_lang_compiler::run::{lower_project, write};
+    let d = Fixture::new();
+    d.write(
+        "app.mz",
+        "program app\n fn main\n   print(1)\n end fn main\nend program app\n",
+    );
+    let out = d.path("package");
+    write(&lower_project(&d.load("app.mz")).unwrap(), &out).unwrap();
+    let original = fs::read(out.join("src/main.rs")).unwrap();
+    let extra = d.path("keep.rs");
+    fs::hard_link(out.join("src/main.rs"), &extra).unwrap();
+    d.write(
+        "app.mz",
+        "program app\n fn main\n   print(2)\n end fn main\nend program app\n",
+    );
+    write(&lower_project(&d.load("app.mz")).unwrap(), &out).unwrap();
+    assert_eq!(fs::read(extra).unwrap(), original);
+    assert_ne!(fs::read(out.join("src/main.rs")).unwrap(), original);
+}

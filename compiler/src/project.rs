@@ -696,6 +696,8 @@ pub enum BodyCheckError {
     InvalidSource,
     /// At least one actual qualified reference is invalid.
     InvalidReference,
+    /// A public declaration exposes a private nominal type.
+    PrivateSurface,
 }
 
 /// Type-check every local body through the existing expression checker using
@@ -708,7 +710,6 @@ pub fn check_bodies(
     parsed: &ParsedProject,
 ) -> Result<Vec<crate::diagnostic::Diagnostic>, BodyCheckError> {
     use crate::diagnostic::Severity;
-    use crate::program::{BodyNamespace, FnDecl};
     if !parsed.loader_errors.is_empty()
         || parsed.files.iter().any(|file| {
             file.body.is_none()
@@ -724,6 +725,107 @@ pub fn check_bodies(
     if !parsed.reference_errors().is_empty() {
         return Err(BodyCheckError::InvalidReference);
     }
+    if !public_surfaces_valid(parsed) {
+        return Err(BodyCheckError::PrivateSurface);
+    }
+    let mut diagnostics = Vec::new();
+    for file in &parsed.files {
+        let source = project
+            .files
+            .iter()
+            .find(|f| f.file == file.file)
+            .ok_or(BodyCheckError::InvalidSource)?;
+        let body = file.body.as_ref().ok_or(BodyCheckError::InvalidSource)?;
+        let ns = body_namespace(parsed, file)?;
+        diagnostics.extend(crate::program::check_with_namespace(
+            body,
+            &source.file,
+            &source.source,
+            &ns,
+        ));
+    }
+    Ok(diagnostics)
+}
+
+/// A binary's public module surface must not expose a private nominal type,
+/// including through containers or function signatures. A caller may infer a
+/// public type returned transitively, but never gain a private type that way.
+fn public_surfaces_valid(parsed: &ParsedProject) -> bool {
+    use crate::expr::Ty;
+    use crate::parse::ExportKind;
+    fn accessible(parsed: &ParsedProject, owner: &str, ty: Ty) -> bool {
+        match ty {
+            Ty::Record(name) | Ty::Enum(name) => {
+                let (module, member) = name.split_once('.').unwrap_or((owner, name));
+                let wanted = if matches!(ty, Ty::Record(_)) {
+                    ExportKind::Record
+                } else {
+                    ExportKind::Enum
+                };
+                parsed.files.iter().any(|f| {
+                    f.kind == FileKind::Module
+                        && f.body.as_ref().is_some_and(|b| b.name == module)
+                        && f.syntax
+                            .exports
+                            .iter()
+                            .any(|e| e.name == member && e.kind == wanted)
+                })
+            }
+            Ty::List(t) | Ty::Option(t) | Ty::Set(t) => accessible(parsed, owner, *t),
+            Ty::Map((a, b)) | Ty::Result((a, b)) => {
+                accessible(parsed, owner, *a) && accessible(parsed, owner, *b)
+            }
+            Ty::Func(sig) => {
+                accessible(parsed, owner, sig.ret)
+                    && sig.params.iter().all(|t| accessible(parsed, owner, *t))
+            }
+            _ => true,
+        }
+    }
+    for file in parsed.files.iter().filter(|f| f.kind == FileKind::Module) {
+        let Some(body) = file.body.as_ref() else {
+            return false;
+        };
+        let signature = |f: &crate::program::FnDecl| {
+            f.params
+                .iter()
+                .all(|p| accessible(parsed, &body.name, p.ty.ty))
+                && f.ret.is_none_or(|r| accessible(parsed, &body.name, r.ty))
+        };
+        for e in &file.syntax.exports {
+            let valid = match e.kind {
+                ExportKind::Function => body
+                    .fns
+                    .iter()
+                    .find(|f| f.name == e.name)
+                    .is_some_and(signature),
+                ExportKind::Record => {
+                    body.records
+                        .iter()
+                        .find(|r| r.name == e.name)
+                        .is_some_and(|r| {
+                            r.fields
+                                .iter()
+                                .all(|f| accessible(parsed, &body.name, f.ty.ty))
+                                && r.methods.iter().all(signature)
+                        })
+                }
+                ExportKind::Enum => true,
+            };
+            if !valid {
+                return false;
+            }
+        }
+    }
+    true
+}
+
+/// Public imported declaration environment shared by checker and lowering.
+pub(crate) fn body_namespace(
+    parsed: &ParsedProject,
+    file: &crate::parse::ParsedProjectFile,
+) -> Result<crate::program::BodyNamespace, BodyCheckError> {
+    use crate::program::{BodyNamespace, FnDecl};
     fn qualify_fn(module: &str, f: &FnDecl, qualified_name: bool) -> FnDecl {
         let mut result = f.clone();
         if qualified_name {
@@ -739,61 +841,64 @@ pub fn check_bodies(
         result.body.clear();
         result
     }
-    let mut diagnostics = Vec::new();
-    for file in &parsed.files {
-        let source = project
-            .files
-            .iter()
-            .find(|f| f.file == file.file)
-            .ok_or(BodyCheckError::InvalidSource)?;
-        let body = file.body.as_ref().ok_or(BodyCheckError::InvalidSource)?;
-        let mut ns = BodyNamespace {
-            module: file.kind == FileKind::Module,
-            imports: file.syntax.imports.iter().map(|i| i.name.clone()).collect(),
-            ..BodyNamespace::default()
-        };
-        for import in &file.syntax.imports {
-            let name = format!("{}.mz", import.name);
-            let target = parsed
-                .files
-                .iter()
-                .find(|f| f.file == name)
-                .ok_or(BodyCheckError::InvalidSource)?;
-            for export in &target.syntax.exports {
-                let declaration = parsed
-                    .resolve_export(&file.file, &import.name, &export.name)
-                    .map_err(|_| BodyCheckError::InvalidReference)?;
-                match declaration {
-                    Declaration::Function(f) => {
-                        ns.functions.push(qualify_fn(&import.name, f, true))
-                    }
-                    Declaration::Record(r) => {
-                        let mut record = r.clone();
-                        record.name = format!("{}.{}", import.name, record.name);
-                        for field in &mut record.fields {
-                            field.ty.ty = qualify_type(&import.name, field.ty.ty);
-                        }
-                        record.methods = record
-                            .methods
-                            .iter()
-                            .map(|m| qualify_fn(&import.name, m, false))
-                            .collect();
-                        ns.records.push(record);
-                    }
-                    Declaration::Enum(e) => {
-                        let mut en = e.clone();
-                        en.name = format!("{}.{}", import.name, en.name);
-                        ns.enums.push(en);
+    let mut ns = BodyNamespace {
+        module: file.kind == FileKind::Module,
+        imports: file.syntax.imports.iter().map(|i| i.name.clone()).collect(),
+        ..BodyNamespace::default()
+    };
+    // Functions are available only through a direct import. Nominal type
+    // environments also need public reachable records/enums returned by a
+    // public signature; explicit syntax still goes through resolve_export,
+    // so a transitive type is never an implicit named import.
+    for target in parsed
+        .files
+        .iter()
+        .filter(|f| f.kind == FileKind::Module && f.file != file.file)
+    {
+        let body = target.body.as_ref().ok_or(BodyCheckError::InvalidSource)?;
+        let owner = body.name.as_str();
+        let direct = file.syntax.imports.iter().any(|i| i.name == owner);
+        for export in &target.syntax.exports {
+            match export.kind {
+                crate::parse::ExportKind::Function if direct => {
+                    let declaration = parsed
+                        .resolve_export(&file.file, owner, &export.name)
+                        .map_err(|_| BodyCheckError::InvalidReference)?;
+                    if let Declaration::Function(f) = declaration {
+                        ns.functions.push(qualify_fn(owner, f, true));
                     }
                 }
+                crate::parse::ExportKind::Record => {
+                    let mut record = body
+                        .records
+                        .iter()
+                        .find(|r| r.name == export.name && r.name_span == export.span)
+                        .ok_or(BodyCheckError::InvalidReference)?
+                        .clone();
+                    record.name = format!("{owner}.{}", record.name);
+                    for field in &mut record.fields {
+                        field.ty.ty = qualify_type(owner, field.ty.ty);
+                    }
+                    record.methods = record
+                        .methods
+                        .iter()
+                        .map(|m| qualify_fn(owner, m, false))
+                        .collect();
+                    ns.records.push(record);
+                }
+                crate::parse::ExportKind::Enum => {
+                    let mut en = body
+                        .enums
+                        .iter()
+                        .find(|e| e.name == export.name && e.name_span == export.span)
+                        .ok_or(BodyCheckError::InvalidReference)?
+                        .clone();
+                    en.name = format!("{owner}.{}", en.name);
+                    ns.enums.push(en);
+                }
+                _ => {}
             }
         }
-        diagnostics.extend(crate::program::check_with_namespace(
-            body,
-            &source.file,
-            &source.source,
-            &ns,
-        ));
     }
-    Ok(diagnostics)
+    Ok(ns)
 }

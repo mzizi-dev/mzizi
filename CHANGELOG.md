@@ -30,9 +30,16 @@ module declarations. Private, missing, ambiguous and indirectly imported names
 are rejected. Qualified calls, record construction, enum variants and type
 annotations now enter the existing body checker with direct public imported
 declarations and distinct nominal identities. Namespace shadowing and
-unqualified imported enum variants are rejected. Twenty real-filesystem
-regressions cover the foundation. The registered RFC-0014 diagnostics,
-path-aware CLI and Rust lowering are still incomplete; P1/P4/P5 stay open.
+unqualified imported enum variants are rejected. Checked projects now lower
+to actual sibling Rust files sharing one crate runtime, with only public
+exports exposed. Real offline Cargo builds and executions cover cross-file
+calls, nominal records, enum values, transitive public return types and traps
+at their original source file. A content-checked generated-file manifest
+removes only unchanged stale Rust output and rejects foreign overwrite,
+traversal and symlink paths, and uses replacement writes to preserve unrelated
+hard links. Twenty-nine real-filesystem regressions pass.
+The registered RFC-0014 diagnostics and path-aware CLI remain incomplete;
+P1/P4/P5 stay open.
 
 ### Changed — RFC-0014 owner decisions for modules and typed interop (#110)
 
