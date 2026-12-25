@@ -2254,7 +2254,7 @@ impl P {
             // `-`, so `-2.pow(2)` is `-(2.pow(2))`), and never under a second `-`.
             let after_minus = self.pos > 0 && matches!(self.toks[self.pos - 1].kind, Tok::Op("-"));
             if let Tok::TooBig(digits) = self.peek_at(1)
-                && digits == "9223372036854775808"
+                && digits.trim_start_matches('0') == "9223372036854775808"
                 && !after_minus
                 && !matches!(self.peek_at(2), Tok::Dot)
             {

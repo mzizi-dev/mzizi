@@ -31,6 +31,14 @@ remain unchanged. No language behaviour, benchmark result or capability changed.
 
 - No compiler, language, diagnostic or benchmark change, and nothing about Mzizi was measured.
 
+### Fixed — signed integer minimum with leading zeroes (#107 O4)
+
+Decimal zeroes before the minimum's magnitude no longer cause a spurious MZ0103.
+Only the permitted unary minus form folds to `i64::MIN`; positive overflow, a
+larger magnitude, postfix calls and binary minus retain their existing diagnostics.
+The RFC and tracker record the existing decimal-literal rule, and the regression
+test runs the lowered Rust.
+
 ### Security — `serde_json` pin moves from `=1.0.151` to `=1.0.157`
 
 `cargo deny` has failed on `main` since the 2026-12-14 weekly supply-chain run, and Dependabot #196 fails the same check, because the workspace still resolves `serde_json` 1.0.151. That version is covered by RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. The patched crate on crates.io is 1.0.157.
