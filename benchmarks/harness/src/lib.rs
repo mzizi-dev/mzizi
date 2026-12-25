@@ -1734,7 +1734,7 @@ pub fn class_token_jaccard(
             n += 1;
         }
     }
-    (n > 0).then(|| sum / n as f64)
+    if n > 0 { Some(sum / n as f64) } else { None }
 }
 
 #[cfg(test)]
