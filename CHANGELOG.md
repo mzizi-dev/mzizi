@@ -37,8 +37,12 @@ calls, nominal records, enum values, transitive public return types and traps
 at their original source file. A content-checked generated-file manifest
 removes only unchanged stale Rust output and rejects foreign overwrite,
 traversal and symlink paths, and uses replacement writes to preserve unrelated
-hard links. Twenty-nine real-filesystem regressions pass.
-The registered RFC-0014 diagnostics and path-aware CLI remain incomplete;
+hard links. The path-aware inspection API now retains actual source issues,
+checks the loaded closure, and a shared CLI adapter exercises human
+`check`, `build` and `run` on real projects. Thirty-four project regressions
+pass with the driver; ordinary programs and components keep their original
+path. The public CLI adapter is prepared separately; the project NDJSON protocol
+and compiler dependency release remain gated;
 P1/P4/P5 stay open.
 
 ### Changed — RFC-0014 owner decisions for modules and typed interop (#110)

@@ -150,6 +150,7 @@ fn parse_inner(
             .into(),
         members: Rc::new(members.clone()),
         references: Vec::new(),
+        project_errors: Vec::new(),
         file_word: if project
             .as_ref()
             .is_some_and(|(kind, _)| *kind == crate::project::FileKind::Module)
@@ -188,6 +189,7 @@ fn parse_inner(
     );
     if let Some((_, syntax)) = project {
         syntax.references = std::mem::take(&mut p.references);
+        syntax.errors.append(&mut p.project_errors);
     }
     // The minimum read under a unary `-` (§3.1) is no error, so its `MZ0103` goes, wherever
     // the literal was lexed: the program's own lexer, or an interpolation's.
@@ -251,6 +253,7 @@ struct P {
     imports: Rc<[String]>,
     members: Rc<std::collections::BTreeMap<String, super::ExportKind>>,
     references: Vec<super::QualifiedReference>,
+    project_errors: Vec<super::ProjectSyntaxError>,
     file_word: &'static str,
     toks: Vec<Token>,
     pos: usize,
@@ -1602,11 +1605,49 @@ impl P {
         closer
     }
 
+    // Contextual imports are header-only, and contextual public prefixes
+    // are declaration-only. The project-specific typed issue preserves the
+    // true location until the diagnostic family is approved.
+    fn misplaced_import(&self) -> bool {
+        self.project_mode
+            && self.is_word("import")
+            && !matches!(self.peek_at(1), Tok::LParen | Tok::Equals | Tok::Dot)
+    }
+
+    fn project_error(&mut self, kind: super::ProjectSyntaxErrorKind, span: Span) {
+        self.project_errors
+            .push(super::ProjectSyntaxError { kind, span });
+    }
+
     /// One statement line (and, for `when`, its block).
     fn statement(&mut self, fn_name: &str) -> Option<Stmt> {
         let at = self.span();
         let tok = self.peek().clone();
         let w = word(&tok).map(str::to_string);
+        if self.misplaced_import() {
+            self.project_error(super::ProjectSyntaxErrorKind::Import, at);
+            self.recover_line();
+            return None;
+        }
+        if self.project_mode
+            && self.is_word("public")
+            && matches!(
+                word(self.peek_at(1)),
+                Some("let" | "var" | "fn" | "record" | "enum" | "contract" | "field")
+            )
+        {
+            self.project_error(super::ProjectSyntaxErrorKind::Public, at);
+            self.bump();
+            if matches!(
+                word(self.peek()),
+                Some("fn" | "record" | "enum" | "contract")
+            ) {
+                self.skip_block();
+            } else {
+                self.recover_line();
+            }
+            return None;
+        }
         // `match(1)` where `fn match` was declared (and reported): a call, read as a value,
         // not the block the keyword would open. The words every statement starts with keep
         // their meaning.
@@ -3169,6 +3210,7 @@ impl P {
             imports: Rc::clone(&self.imports),
             members: Rc::clone(&self.members),
             references: Vec::new(),
+            project_errors: Vec::new(),
             file_word: self.file_word,
             toks,
             pos: 0,
@@ -3214,6 +3256,7 @@ impl P {
         self.skipped.append(&mut sub.skipped);
         self.diags.append(&mut sub.diags);
         self.references.append(&mut sub.references);
+        self.project_errors.append(&mut sub.project_errors);
         self.suppress.append(&mut sub.suppress);
         self.folded.append(&mut sub.folded);
         if failed {

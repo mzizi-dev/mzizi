@@ -838,3 +838,171 @@ fn updating_a_generated_file_does_not_modify_an_unrelated_hard_link() {
     assert_eq!(fs::read(extra).unwrap(), original);
     assert_ne!(fs::read(out.join("src/main.rs")).unwrap(), original);
 }
+
+#[test]
+fn project_detection_preserves_ordinary_program_and_component_syntax() {
+    use mzizi_lang_compiler::project::requires_project;
+    assert!(!requires_project(
+        "component card\n  prop title: text\n  view\n  end\nend component card\n"
+    ));
+    assert!(!requires_project("service api\nend service api\n"));
+    assert!(!requires_project(
+        "program p\n fn import\n end fn import\n fn main\n  import()\n  let public = 1\n  print(\"import geometry\")\n end fn main\nend program p\n"
+    ));
+    assert!(requires_project("module lib\nend module lib\n"));
+    assert!(requires_project(
+        "program p\n import geo.deep\n fn main\n end fn main\nend program p\n"
+    ));
+    assert!(requires_project(
+        "program p\n public fn main\n end fn main\nend program p\n"
+    ));
+    assert!(requires_project(
+        "program p\n fn main\n  import geo\n end fn main\nend program p\n"
+    ));
+}
+
+#[test]
+fn path_inspection_is_deterministic_and_names_real_sibling_diagnostics() {
+    use mzizi_lang_compiler::project::{ProjectIssue, inspect_path};
+    let d = Fixture::new();
+    d.write("entry.mz","program entry\n import left\n import right\n fn main\n   print(left.value(\"bad\"))\n end fn main\nend program entry\n");
+    d.write("left.mz","module left\n public fn value(n: int): int\n   return \"bad\"\n end fn value\nend module left\n");
+    d.write(
+        "right.mz",
+        "module right\n public fn value: int\n   return true\n end fn value\nend module right\n",
+    );
+    let first = inspect_path(&d.path("entry.mz")).unwrap();
+    let second = inspect_path(&d.path("entry.mz")).unwrap();
+    assert_eq!(first.issues, second.issues);
+    assert!(first.body_checked && !first.is_clean());
+    let errors: Vec<_> = first.issues.iter().filter(|e| e.is_error()).collect();
+    assert_eq!(
+        errors.iter().map(|e| e.file()).collect::<Vec<_>>(),
+        ["entry.mz", "left.mz", "right.mz"]
+    );
+    assert!(
+        errors
+            .iter()
+            .all(|e| matches!(e, ProjectIssue::Diagnostic(_)))
+    );
+    d.write(
+        "entry.mz",
+        "program entry\n import missing\n fn main\n end fn main\nend program entry\n",
+    );
+    let missing = inspect_path(&d.path("entry.mz")).unwrap();
+    assert!(!missing.body_checked && !missing.is_clean());
+    assert!(matches!(missing.issues[0], ProjectIssue::Loader(_)));
+    assert!(missing.issues[0].code().is_none());
+}
+
+#[test]
+fn path_inspection_exposes_real_private_surface_location() {
+    use mzizi_lang_compiler::project::{ProjectIssue, inspect_path};
+    let d = Fixture::new();
+    d.write(
+        "entry.mz",
+        "program entry\n import lib\n fn main\n end fn main\nend program entry\n",
+    );
+    d.write("lib.mz","module lib\n record secret\n   field x: int\n end\n public fn hidden: secret\n   return secret(x = 1)\n end fn hidden\nend module lib\n");
+    let report = inspect_path(&d.path("entry.mz")).unwrap();
+    assert!(!report.is_clean() && !report.body_checked);
+    let issue = report
+        .issues
+        .iter()
+        .find(|i| matches!(i, ProjectIssue::Surface(_)))
+        .unwrap();
+    assert_eq!(issue.file(), "lib.mz");
+    assert_eq!(issue.span().start_line, 5);
+    assert!(issue.message().contains("hidden"));
+}
+
+#[cfg(feature = "driver")]
+#[test]
+fn real_driver_checks_builds_and_runs_an_imported_module_from_path() {
+    let d = Fixture::new();
+    d.write("entry.mz","program entry\n import lib\n fn main\n   print(lib.twice(21))\n end fn main\nend program entry\n");
+    d.write("lib.mz","module lib\n public fn twice(n: int): int\n   return n * 2\n end fn twice\nend module lib\n");
+    let call = |args: &[&str], entry: &str| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_mz-driver"))
+            .args(args)
+            .arg(d.path(entry))
+            .env("MZ_CACHE_DIR", d.path("cache"))
+            .output()
+            .unwrap()
+    };
+    let checked = call(&["check"], "entry.mz");
+    assert!(checked.status.success(), "{checked:?}");
+    assert!(String::from_utf8_lossy(&checked.stdout).contains("2 project files"));
+    let module_check = call(&["check"], "lib.mz");
+    assert!(module_check.status.success(), "{module_check:?}");
+    let target = d.path("out");
+    let build = std::process::Command::new(env!("CARGO_BIN_EXE_mz-driver"))
+        .args(["build", "--out"])
+        .arg(&target)
+        .arg(d.path("entry.mz"))
+        .output()
+        .unwrap();
+    assert!(build.status.success(), "{build:?}");
+    assert!(target.join("src/modules/lib.rs").exists());
+    assert!(target.join("mz-manifest.txt").exists());
+    let ran = call(&["run"], "entry.mz");
+    assert!(ran.status.success(), "{ran:?}");
+    assert_eq!(ran.stdout, b"42\n");
+    let nonexec = call(&["run"], "lib.mz");
+    assert_eq!(nonexec.status.code(), Some(3));
+    assert!(String::from_utf8_lossy(&nonexec.stderr).contains("not an executable program"));
+    let agent = call(&["check", "--agent"], "entry.mz");
+    assert_eq!(agent.status.code(), Some(2));
+    assert!(agent.stdout.is_empty());
+    assert!(
+        String::from_utf8_lossy(&agent.stderr).contains("registered Tier 2 diagnostic protocol")
+    );
+    d.write(
+        "lib.mz",
+        "module lib\n fn twice(n: int): int\n   return n * 2\n end fn twice\nend module lib\n",
+    );
+    let rejected = call(&["check"], "entry.mz");
+    assert_eq!(rejected.status.code(), Some(1));
+    assert!(
+        String::from_utf8_lossy(&rejected.stdout)
+            .contains("qualified reference `lib.twice`: the declaration is private")
+    );
+    let rejected = call(&["run"], "entry.mz");
+    assert_eq!(rejected.status.code(), Some(3));
+    assert!(rejected.stdout.is_empty());
+}
+
+#[test]
+fn nested_import_and_public_member_are_typed_source_errors() {
+    use mzizi_lang_compiler::{
+        parse::ProjectSyntaxErrorKind,
+        project::{ProjectIssue, inspect_path},
+    };
+    let d = Fixture::new();
+    d.write("lib.mz","module lib\n record thing\n   public field x: int\n end\n fn bad\n   import missing\n   public let x = 1\n end fn bad\nend module lib\n");
+    let report = inspect_path(&d.path("lib.mz")).unwrap();
+    assert!(!report.is_clean());
+    let issues: Vec<_> = report
+        .issues
+        .iter()
+        .filter_map(|x| match x {
+            ProjectIssue::Syntax { issue, .. } => Some((issue.kind, issue.span.start_line)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        issues,
+        [
+            (ProjectSyntaxErrorKind::Public, 3),
+            (ProjectSyntaxErrorKind::Import, 6),
+            (ProjectSyntaxErrorKind::Public, 7)
+        ]
+    );
+    assert!(
+        !report
+            .issues
+            .iter()
+            .any(|i| matches!(i, ProjectIssue::Loader(_))),
+        "a late import must never attempt to load missing.mz"
+    );
+}

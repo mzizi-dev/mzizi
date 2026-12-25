@@ -1,14 +1,17 @@
 //! RFC-0014 §1.4: the flat, import-driven source closure.
 //!
-//! This is the loader foundation for Wave 1, not a multi-file checker. The
-//! parser will still check bodies, visibility and qualified names. This module
-//! never interprets a crate import or reads an unrelated directory entry.
+//! Source closure, parser, typed project inspection and cross-file checking.
+//! This module never interprets a crate import or reads an unrelated
+//! directory entry. Registered project diagnostic codes are a separate gate.
 
 use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
 };
+
+mod cli;
+pub use cli::project_command;
 
 use crate::{
     diagnostic::{Confidence, Fix, Span},
@@ -725,7 +728,7 @@ pub fn check_bodies(
     if !parsed.reference_errors().is_empty() {
         return Err(BodyCheckError::InvalidReference);
     }
-    if !public_surfaces_valid(parsed) {
+    if !surface_errors(parsed).is_empty() {
         return Err(BodyCheckError::PrivateSurface);
     }
     let mut diagnostics = Vec::new();
@@ -750,7 +753,19 @@ pub fn check_bodies(
 /// A binary's public module surface must not expose a private nominal type,
 /// including through containers or function signatures. A caller may infer a
 /// public type returned transitively, but never gain a private type that way.
-fn public_surfaces_valid(parsed: &ParsedProject) -> bool {
+/// A public declaration whose signature exposes a private nominal type.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SurfaceError {
+    /// Entry-relative source file.
+    pub file: String,
+    /// Public declaration name.
+    pub name: String,
+    /// Original name span.
+    pub span: Span,
+}
+
+/// Report each public declaration that exposes a private nominal type.
+pub fn surface_errors(parsed: &ParsedProject) -> Vec<SurfaceError> {
     use crate::expr::Ty;
     use crate::parse::ExportKind;
     fn accessible(parsed: &ParsedProject, owner: &str, ty: Ty) -> bool {
@@ -782,9 +797,10 @@ fn public_surfaces_valid(parsed: &ParsedProject) -> bool {
             _ => true,
         }
     }
+    let mut errors = Vec::new();
     for file in parsed.files.iter().filter(|f| f.kind == FileKind::Module) {
         let Some(body) = file.body.as_ref() else {
-            return false;
+            continue;
         };
         let signature = |f: &crate::program::FnDecl| {
             f.params
@@ -813,11 +829,15 @@ fn public_surfaces_valid(parsed: &ParsedProject) -> bool {
                 ExportKind::Enum => true,
             };
             if !valid {
-                return false;
+                errors.push(SurfaceError {
+                    file: file.file.clone(),
+                    name: e.name.clone(),
+                    span: e.span,
+                });
             }
         }
     }
-    true
+    errors
 }
 
 /// Public imported declaration environment shared by checker and lowering.
@@ -901,4 +921,269 @@ pub(crate) fn body_namespace(
         }
     }
     Ok(ns)
+}
+
+/// Detect the contextual project syntax without changing the established
+/// single-file component/service/program path. Comments, string literals,
+/// ordinary calls named `import`, and bindings named `public` do not select it.
+pub fn requires_project(source: &str) -> bool {
+    // Avoid lexing the large ordinary component/service registry twice.
+    let first_word = source
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("//"))
+        .and_then(|line| line.split_whitespace().next());
+    if !matches!(
+        first_word,
+        Some("program" | "Program" | "module" | "Module")
+    ) {
+        return false;
+    }
+    let (tokens, _) = lex::lex_project_file(source, "<entry>");
+    let mut lines = tokens
+        .split(|t| matches!(t.kind, Tok::Newline))
+        .filter(|line| line.iter().any(is_line_content));
+    let Some(first) = lines.next() else {
+        return false;
+    };
+    match first.first().and_then(ident) {
+        Some("module") => true,
+        Some("program") => lines.any(|line| match line.first().and_then(ident) {
+            Some("import") => !line
+                .get(1)
+                .is_some_and(|t| matches!(t.kind, Tok::LParen | Tok::Equals | Tok::Dot)),
+            Some("public") => line.get(1).is_some_and(|t| {
+                matches!(&t.kind, Tok::Keyword("fn" | "enum" | "contract"))
+                    || matches!(&t.kind,Tok::Ident(w) if w=="record")
+            }),
+            _ => false,
+        }),
+        _ => false,
+    }
+}
+
+/// A source-located project issue. New project categories have no provisional
+/// MZ number: the registered code family must be decided independently.
+#[derive(Clone, Debug, PartialEq)]
+pub enum ProjectIssue {
+    /// Source-closure issue.
+    Loader(LoadError),
+    /// Existing registered lexer/parser/body diagnostic.
+    Diagnostic(crate::diagnostic::Diagnostic),
+    /// New contextual project syntax issue.
+    Syntax {
+        /// Source file of the syntax error.
+        file: String,
+        /// Original syntax error.
+        issue: crate::parse::ProjectSyntaxError,
+    },
+    /// Actual invalid qualified reference.
+    Reference(ReferenceError),
+    /// A public surface exposes a private nominal.
+    Surface(SurfaceError),
+    /// Internal project context could not be checked (no false success).
+    Context {
+        /// Entry source file.
+        file: String,
+        /// Why body checking could not complete.
+        why: BodyCheckError,
+    },
+}
+
+impl ProjectIssue {
+    /// Filename from the actual source closure.
+    pub fn file(&self) -> &str {
+        match self {
+            Self::Loader(x) => &x.file,
+            Self::Diagnostic(x) => &x.file,
+            Self::Syntax { file, .. } | Self::Context { file, .. } => file,
+            Self::Reference(x) => &x.file,
+            Self::Surface(x) => &x.file,
+        }
+    }
+    /// Original source coordinates (entry start for an invalid context).
+    pub fn span(&self) -> Span {
+        match self {
+            Self::Loader(x) => x.span,
+            Self::Diagnostic(x) => x.span,
+            Self::Syntax { issue, .. } => issue.span,
+            Self::Reference(x) => x.reference.span,
+            Self::Surface(x) => x.span,
+            Self::Context { .. } => Span::single(1, 1, 0),
+        }
+    }
+    /// Ordinary diagnostics may be warnings; every typed project issue is fatal.
+    pub fn is_error(&self) -> bool {
+        !matches!(self, Self::Diagnostic(d) if d.severity == crate::diagnostic::Severity::Warning)
+    }
+    /// Existing registered diagnostic number when applicable, not a fabricated
+    /// number for a new diagnostic family.
+    pub fn code(&self) -> Option<&'static str> {
+        match self {
+            Self::Diagnostic(d) => Some(d.code),
+            _ => None,
+        }
+    }
+    /// Existing repair, where the loader or registered diagnostic supplied one.
+    pub fn fix(&self) -> Option<&Fix> {
+        match self {
+            Self::Loader(x) => x.fix.as_ref(),
+            Self::Diagnostic(x) => x.fix.as_ref(),
+            _ => None,
+        }
+    }
+    /// A source-specific human explanation while project code approval is pending.
+    pub fn message(&self) -> String {
+        use crate::parse::ProjectSyntaxErrorKind;
+        match self {
+            Self::Loader(x) => x.say.clone(),
+            Self::Diagnostic(x) => x.say.clone(),
+            Self::Syntax { issue, .. } => match issue.kind {
+                ProjectSyntaxErrorKind::Import => {
+                    "imports must be flat and before declarations".into()
+                }
+                ProjectSyntaxErrorKind::Public => {
+                    "public belongs only on module declarations".into()
+                }
+                ProjectSyntaxErrorKind::ModuleMain => {
+                    "a module cannot declare an executable main".into()
+                }
+            },
+            Self::Reference(x) => {
+                let why = match x.error {
+                    ResolveExportError::InvalidProject => {
+                        "the imported source has unresolved errors"
+                    }
+                    ResolveExportError::UnknownImporter => "the importing file is unknown",
+                    ResolveExportError::NotImported => "the module is not directly imported here",
+                    ResolveExportError::UnknownName => "the module has no declaration of that name",
+                    ResolveExportError::PrivateName => "the declaration is private",
+                    ResolveExportError::AmbiguousName => "multiple declarations share this name",
+                    ResolveExportError::WrongKind => {
+                        "the declaration is not valid in this position"
+                    }
+                };
+                format!(
+                    "qualified reference `{}.{}`: {why}",
+                    x.reference.module, x.reference.name
+                )
+            }
+            Self::Surface(x) => format!(
+                "public declaration `{}` exposes a private nominal type",
+                x.name
+            ),
+            Self::Context { why, .. } => format!("project body checking failed: {why:?}"),
+        }
+    }
+}
+
+/// A path-aware project check retaining the loaded source, genuine diagnostics
+/// and typed issues. This is the shared library boundary for CLI integration.
+#[derive(Debug)]
+pub struct ProjectInspection {
+    /// Exact import closure.
+    pub project: Project,
+    /// Parsed source trees.
+    pub parsed: ParsedProject,
+    /// Issues in entry-first, then file and span order.
+    pub issues: Vec<ProjectIssue>,
+    /// Whether body checking actually ran.
+    pub body_checked: bool,
+}
+
+impl ProjectInspection {
+    /// A successful check requires actual body checking and no error.
+    pub fn is_clean(&self) -> bool {
+        self.body_checked && !self.issues.iter().any(ProjectIssue::is_error)
+    }
+}
+
+/// Check a real path, with no disguised success on a skipped body checker.
+/// Loader/parser issues are reported before name resolution to avoid cascades.
+pub fn inspect_path(entry: &Path) -> io::Result<ProjectInspection> {
+    let project = load(entry)?;
+    let parsed = parse_loaded(&project);
+    let mut issues: Vec<_> = parsed
+        .loader_errors
+        .iter()
+        .cloned()
+        .map(ProjectIssue::Loader)
+        .collect();
+    for file in &parsed.files {
+        issues.extend(
+            file.diagnostics
+                .iter()
+                .cloned()
+                .map(ProjectIssue::Diagnostic),
+        );
+        for issue in &file.syntax.errors {
+            // Loader and parser both see a broken header. The loader's
+            // specific import error already covers that source line.
+            if issue.kind == crate::parse::ProjectSyntaxErrorKind::Import
+                && parsed.loader_errors.iter().any(|e| {
+                    e.file == file.file
+                        && e.span.start_line == issue.span.start_line
+                        && matches!(
+                            e.kind,
+                            LoadErrorKind::Import | LoadErrorKind::DuplicateImport
+                        )
+                })
+            {
+                continue;
+            }
+            issues.push(ProjectIssue::Syntax {
+                file: file.file.clone(),
+                issue: issue.clone(),
+            });
+        }
+    }
+    let mut body_checked = false;
+    if !issues.iter().any(ProjectIssue::is_error) {
+        issues.extend(
+            parsed
+                .reference_errors()
+                .into_iter()
+                .map(ProjectIssue::Reference),
+        );
+        if !issues.iter().any(ProjectIssue::is_error) {
+            issues.extend(
+                surface_errors(&parsed)
+                    .into_iter()
+                    .map(ProjectIssue::Surface),
+            );
+            if !issues.iter().any(ProjectIssue::is_error) {
+                match check_bodies(&project, &parsed) {
+                    Ok(diags) => {
+                        body_checked = true;
+                        issues.extend(diags.into_iter().map(ProjectIssue::Diagnostic));
+                    }
+                    Err(why) => issues.push(ProjectIssue::Context {
+                        file: project.entry.clone(),
+                        why,
+                    }),
+                }
+            }
+        }
+    }
+    let root = &project.entry;
+    issues.sort_by(|a, b| {
+        (
+            a.file() != root,
+            a.file(),
+            a.span().start_line,
+            a.span().start_col,
+        )
+            .cmp(&(
+                b.file() != root,
+                b.file(),
+                b.span().start_line,
+                b.span().start_col,
+            ))
+    });
+    Ok(ProjectInspection {
+        project,
+        parsed,
+        issues,
+        body_checked,
+    })
 }

@@ -57,6 +57,19 @@ impl P {
             self.failed = false;
             self.skip_newlines();
             let at = self.span();
+            if self.misplaced_import() {
+                self.project_error(crate::parse::ProjectSyntaxErrorKind::Import, at);
+                self.recover_line();
+                continue;
+            }
+            if self.project_mode
+                && self.is_word("public")
+                && matches!(word(self.peek_at(1)), Some("field" | "fn" | "contract"))
+            {
+                self.project_error(crate::parse::ProjectSyntaxErrorKind::Public, at);
+                self.bump(); // recover by parsing the ordinary field/method
+            }
+            let at = self.span();
             match self.peek().clone() {
                 Tok::Eof => {
                     self.unclosed("record", record_at, at);
