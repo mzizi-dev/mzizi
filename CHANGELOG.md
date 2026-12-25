@@ -17,6 +17,13 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Changed — RFC-0014 owner decisions for modules and typed interop (#110)
+
+The owner approved Q1–3 and Q9–12: flat qualified modules, explicit exports,
+exact-pinned typed Rust companions without unsafe code, explicit first-fetch
+for external crates, and deferral of C ABI. Other Tier 2 decisions and Phase 0
+remain gated. No compiler behavior or benchmark claim changes in this entry.
+
 ### Changed — roadmap index links current language and integration work
 
 The canonical roadmap now distinguishes the implemented native program and service
