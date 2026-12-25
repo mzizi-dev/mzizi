@@ -246,7 +246,8 @@ Digits followed by `.` and anything else (a space, an operator, the end of the l
 
 **`int`'s minimum is the one literal a unary `-` may take.** `-` is the unary operator (§3.4),
 and `-9223372036854775808` is `int`'s minimum: the parser reads a `-` applied directly to the
-literal `9223372036854775808` as the value `i64::MIN`, and lowers it to `i64::MIN`. Only the
+literal `9223372036854775808` (with any number of leading decimal zeroes) as the value
+`i64::MIN`, and lowers it to `i64::MIN`. Only the
 unary `-` before the literal is read so, and only when no postfix method follows the literal. The
 literal alone, after a binary `-` (`x -9223372036854775808`), under a second `-`
 (`- -9223372036854775808`), or before a method (`-9223372036854775808.abs()`) is `MZ0103`,
