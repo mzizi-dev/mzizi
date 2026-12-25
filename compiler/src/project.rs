@@ -408,3 +408,147 @@ pub fn load(entry: &Path) -> io::Result<Project> {
         diagnostics,
     })
 }
+
+/// A parsed project, retaining every original file and its syntax diagnostics.
+/// This is the symbol-resolution input, not a checked or lowerable project.
+#[derive(Debug)]
+pub struct ParsedProject {
+    /// Entry file identity; the entry comes first in the file vector.
+    pub entry: String,
+    /// Native body trees with module metadata.
+    pub files: Vec<crate::parse::ParsedProjectFile>,
+    /// Loader errors, including errors from files that could not be loaded.
+    pub loader_errors: Vec<LoadError>,
+}
+
+/// Parse the actual import closure without concatenating or rewriting source.
+pub fn parse_loaded(project: &Project) -> ParsedProject {
+    ParsedProject {
+        entry: project.entry.clone(),
+        files: project
+            .files
+            .iter()
+            .map(crate::parse::parse_project_file)
+            .collect(),
+        loader_errors: project.diagnostics.clone(),
+    }
+}
+
+/// A declaration borrowed directly from its owning module's parsed body.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum Declaration<'a> {
+    /// Function with its parsed signature and body.
+    Function(&'a crate::program::FnDecl),
+    /// Named record.
+    Record(&'a crate::program::RecordDecl),
+    /// Named enum.
+    Enum(&'a crate::program::EnumDecl),
+}
+
+impl Declaration<'_> {
+    /// Name as written in the owning module.
+    pub fn name(&self) -> &str {
+        match self {
+            Self::Function(f) => &f.name,
+            Self::Record(r) => &r.name,
+            Self::Enum(e) => &e.name,
+        }
+    }
+
+    fn kind(&self) -> crate::parse::ExportKind {
+        use crate::parse::ExportKind;
+        match self {
+            Self::Function(_) => ExportKind::Function,
+            Self::Record(_) => ExportKind::Record,
+            Self::Enum(_) => ExportKind::Enum,
+        }
+    }
+
+    fn span(&self) -> Span {
+        match self {
+            Self::Function(f) => f.name_span,
+            Self::Record(r) => r.name_span,
+            Self::Enum(e) => e.name_span,
+        }
+    }
+}
+
+/// A failed direct, qualified name resolution (RFC-0014 §1.2–1.5).
+/// The checker will supply the actual use-site span and registered code.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ResolveExportError {
+    /// Loader or parse diagnostics must be resolved before using this tree.
+    InvalidProject,
+    /// The importing file is unknown.
+    UnknownImporter,
+    /// A module was not directly imported in this file.
+    NotImported,
+    /// The target declaration does not exist.
+    UnknownName,
+    /// The declaration exists but is private.
+    PrivateName,
+    /// The name has multiple definitions.
+    AmbiguousName,
+}
+
+impl ParsedProject {
+    /// Resolve a qualified reference through the importing file's direct
+    /// imports, then the actual target body and public export metadata.
+    /// Transitive imports never grant visibility.
+    pub fn resolve_export(
+        &self,
+        importer: &str,
+        module: &str,
+        name: &str,
+    ) -> Result<Declaration<'_>, ResolveExportError> {
+        if !self.loader_errors.is_empty()
+            || self.files.iter().any(|f| {
+                f.body.is_none()
+                    || !f.syntax.errors.is_empty()
+                    || f.diagnostics
+                        .iter()
+                        .any(|d| d.severity == crate::diagnostic::Severity::Error)
+            })
+        {
+            return Err(ResolveExportError::InvalidProject);
+        }
+        let from = self
+            .files
+            .iter()
+            .find(|f| f.file == importer)
+            .ok_or(ResolveExportError::UnknownImporter)?;
+        if !from.syntax.imports.iter().any(|i| i.name == module) {
+            return Err(ResolveExportError::NotImported);
+        }
+        let module_file = format!("{module}.mz");
+        let target = self
+            .files
+            .iter()
+            .find(|f| f.file == module_file && f.kind == FileKind::Module)
+            .ok_or(ResolveExportError::InvalidProject)?;
+        let body = target
+            .body
+            .as_ref()
+            .ok_or(ResolveExportError::InvalidProject)?;
+        let mut declarations = body
+            .fns
+            .iter()
+            .map(Declaration::Function)
+            .chain(body.records.iter().map(Declaration::Record))
+            .chain(body.enums.iter().map(Declaration::Enum))
+            .filter(|d| d.name() == name);
+        let declaration = declarations.next().ok_or(ResolveExportError::UnknownName)?;
+        if declarations.next().is_some() {
+            return Err(ResolveExportError::AmbiguousName);
+        }
+        if !target
+            .syntax
+            .exports
+            .iter()
+            .any(|e| e.name == name && e.kind == declaration.kind() && e.span == declaration.span())
+        {
+            return Err(ResolveExportError::PrivateName);
+        }
+        Ok(declaration)
+    }
+}

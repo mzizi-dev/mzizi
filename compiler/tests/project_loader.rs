@@ -165,3 +165,188 @@ fn missing_import_guess_does_not_read_the_suggested_file() {
         mzizi_lang_compiler::diagnostic::Confidence::Guess
     );
 }
+
+#[test]
+fn actual_module_ast_has_native_bodies_and_only_top_level_exports() {
+    use mzizi_lang_compiler::parse::{ExportKind, parse_project_file};
+    let d = Fixture::new();
+    d.write(
+        "main.mz",
+        "program main\n import geometry\n fn main\n   print(1)\n end fn main\nend program main\n",
+    );
+    d.write("geometry.mz", "module geometry\n public fn area(w: float, h: float): float\n   return w * h\n end fn area\n public record point\n   field x: float\n   field y: float\n end\n public enum direction\n   north\n   south\n end\n fn helper(p: point): float\n   return p.x\n end fn helper\nend module geometry\n");
+    let project = d.load("main.mz");
+    assert!(project.diagnostics.is_empty());
+    let entry = parse_project_file(&project.files[0]);
+    assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
+    assert_eq!(entry.syntax.imports, project.files[0].imports);
+    let module = parse_project_file(&project.files[1]);
+    assert!(module.diagnostics.is_empty(), "{:?}", module.diagnostics);
+    assert!(module.syntax.errors.is_empty());
+    assert_eq!(
+        module
+            .syntax
+            .exports
+            .iter()
+            .map(|e| (e.kind, e.name.as_str()))
+            .collect::<Vec<_>>(),
+        [
+            (ExportKind::Function, "area"),
+            (ExportKind::Record, "point"),
+            (ExportKind::Enum, "direction")
+        ]
+    );
+    assert_eq!(module.syntax.exports[0].span.start_line, 2);
+    let body = module.body.unwrap();
+    assert_eq!(body.name, "geometry");
+    assert_eq!(body.fns.len(), 2);
+    assert_eq!(body.fns[1].name, "helper");
+    assert_eq!(body.records[0].name, "point");
+    assert_eq!(body.enums[0].name, "direction");
+    assert!(body.fns[0].body.len() == 1);
+}
+
+#[test]
+fn contextual_words_remain_usable_as_local_identifiers() {
+    use mzizi_lang_compiler::parse::parse_project_file;
+    let d = Fixture::new();
+    d.write("module_words.mz", "module module_words\n public fn sum: int\n   let public = 1\n   let import = 2\n   let module = 3\n   return public + import + module\n end fn sum\nend module module_words\n");
+    let p = d.load("module_words.mz");
+    let m = parse_project_file(&p.files[0]);
+    assert!(m.diagnostics.is_empty(), "{:?}", m.diagnostics);
+    assert!(m.syntax.errors.is_empty());
+    assert_eq!(m.body.unwrap().fns[0].body.len(), 4);
+}
+
+#[test]
+fn project_parser_rejects_late_import_public_program_and_module_main() {
+    use mzizi_lang_compiler::parse::{ProjectSyntaxErrorKind, parse_project_file};
+    let d = Fixture::new();
+    d.write(
+        "main.mz",
+        "program main\n public fn main\n end fn main\n import late\nend program main\n",
+    );
+    let p = d.load("main.mz");
+    let main = parse_project_file(&p.files[0]);
+    assert!(main.syntax.exports.is_empty());
+    assert_eq!(
+        main.syntax
+            .errors
+            .iter()
+            .map(|e| e.kind)
+            .collect::<Vec<_>>(),
+        [
+            ProjectSyntaxErrorKind::Public,
+            ProjectSyntaxErrorKind::Import
+        ]
+    );
+    d.write(
+        "library.mz",
+        "module library\n fn main\n end fn main\nend module library\n",
+    );
+    let library = d.load("library.mz");
+    let parsed = parse_project_file(&library.files[0]);
+    assert_eq!(
+        parsed.syntax.errors[0].kind,
+        ProjectSyntaxErrorKind::ModuleMain
+    );
+}
+
+#[test]
+fn wrong_module_closer_is_diagnosed_at_the_original_source() {
+    use mzizi_lang_compiler::parse::parse_project_file;
+    let d = Fixture::new();
+    d.write(
+        "geometry.mz",
+        "module geometry\n public fn area: int\n   return 1\n end fn area\nend program geometry\n",
+    );
+    let p = d.load("geometry.mz");
+    let parsed = parse_project_file(&p.files[0]);
+    assert_eq!(parsed.diagnostics.len(), 1, "{:?}", parsed.diagnostics);
+    assert_eq!(parsed.diagnostics[0].span.start_line, 5);
+    assert_eq!(
+        parsed.diagnostics[0].fix.as_ref().unwrap().replace,
+        "module"
+    );
+}
+
+#[test]
+fn qualified_resolution_uses_direct_imports_and_actual_exports() {
+    use mzizi_lang_compiler::project::{Declaration, ResolveExportError, parse_loaded};
+    let d = Fixture::new();
+    d.write(
+        "main.mz",
+        "program main\n import alpha\n import beta\n fn main\n end fn main\nend program main\n",
+    );
+    d.write("alpha.mz", "module alpha\n import leaf\n public fn value: int\n   return 1\n end fn value\n fn hidden: int\n   return 2\n end fn hidden\n public record point\n   field x: float\n end\nend module alpha\n");
+    d.write(
+        "beta.mz",
+        "module beta\n public fn value: float\n   return 2.5\n end fn value\nend module beta\n",
+    );
+    d.write(
+        "leaf.mz",
+        "module leaf\n public fn secret: int\n   return 3\n end fn secret\nend module leaf\n",
+    );
+    let parsed = parse_loaded(&d.load("main.mz"));
+    match parsed.resolve_export("main.mz", "alpha", "value").unwrap() {
+        Declaration::Function(f) => {
+            assert_eq!(f.ret.unwrap().ty, mzizi_lang_compiler::expr::Ty::Int)
+        }
+        other => panic!("expected function, got {other:?}"),
+    }
+    match parsed.resolve_export("main.mz", "beta", "value").unwrap() {
+        Declaration::Function(f) => {
+            assert_eq!(f.ret.unwrap().ty, mzizi_lang_compiler::expr::Ty::Float)
+        }
+        other => panic!("expected function, got {other:?}"),
+    }
+    assert!(matches!(
+        parsed.resolve_export("main.mz", "alpha", "point"),
+        Ok(Declaration::Record(_))
+    ));
+    assert_eq!(
+        parsed.resolve_export("main.mz", "alpha", "hidden"),
+        Err(ResolveExportError::PrivateName)
+    );
+    assert_eq!(
+        parsed.resolve_export("main.mz", "alpha", "unknown"),
+        Err(ResolveExportError::UnknownName)
+    );
+    assert_eq!(
+        parsed.resolve_export("main.mz", "leaf", "secret"),
+        Err(ResolveExportError::NotImported)
+    );
+    assert!(matches!(
+        parsed.resolve_export("alpha.mz", "leaf", "secret"),
+        Ok(Declaration::Function(_))
+    ));
+    assert_eq!(
+        parsed.resolve_export("unknown.mz", "alpha", "value"),
+        Err(ResolveExportError::UnknownImporter)
+    );
+}
+
+#[test]
+fn resolution_does_not_accept_ambiguous_or_invalid_declaration_trees() {
+    use mzizi_lang_compiler::project::{ResolveExportError, parse_loaded};
+    let d = Fixture::new();
+    d.write(
+        "main.mz",
+        "program main\n import one\n fn main\n end fn main\nend program main\n",
+    );
+    d.write("one.mz", "module one\n public fn value: int\n   return 1\n end fn value\n fn value: int\n   return 2\n end fn value\nend module one\n");
+    let parsed = parse_loaded(&d.load("main.mz"));
+    assert_eq!(
+        parsed.resolve_export("main.mz", "one", "value"),
+        Err(ResolveExportError::AmbiguousName)
+    );
+    d.write(
+        "one.mz",
+        "module one\n public fn main\n end fn main\nend module one\n",
+    );
+    let parsed = parse_loaded(&d.load("main.mz"));
+    assert_eq!(
+        parsed.resolve_export("main.mz", "one", "main"),
+        Err(ResolveExportError::InvalidProject)
+    );
+}

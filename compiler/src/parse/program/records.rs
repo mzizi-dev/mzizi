@@ -63,7 +63,10 @@ impl P {
                     break;
                 }
                 Tok::Doc(_) => self.recover_line(),
-                Tok::Keyword("end") if !matches!(word(self.peek_at(1)), Some("program" | "fn")) => {
+                Tok::Keyword("end")
+                    if (word(self.peek_at(1)) != Some(self.file_word)
+                        && word(self.peek_at(1)) != Some("fn")) =>
+                {
                     let end_at = self.bump().span;
                     if !self.at_line_end() {
                         let mut last = end_at;
@@ -186,7 +189,10 @@ impl P {
                     return;
                 }
                 Tok::Doc(_) => self.recover_line(),
-                Tok::Keyword("end") if !matches!(word(self.peek_at(1)), Some("program" | "fn")) => {
+                Tok::Keyword("end")
+                    if (word(self.peek_at(1)) != Some(self.file_word)
+                        && word(self.peek_at(1)) != Some("fn")) =>
+                {
                     self.recover_line();
                     return;
                 }

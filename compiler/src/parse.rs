@@ -43,6 +43,93 @@ pub fn parse(src: &str, file: &str) -> (Option<Component>, Vec<Diagnostic>) {
     }
 }
 
+/// The kind of an exported top-level declaration, RFC-0014 §1.3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportKind {
+    /// Function signature.
+    Function,
+    /// Named record.
+    Record,
+    /// Named enum.
+    Enum,
+}
+
+/// A public declaration, whose name and span refer to the real parsed file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Export {
+    /// Declaration kind.
+    pub kind: ExportKind,
+    /// Declaration name.
+    pub name: String,
+    /// Span of the declaration name.
+    pub span: Span,
+}
+
+/// A project-specific syntax failure, mapped to registered diagnostics when
+/// the project front end is connected to the CLI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectSyntaxErrorKind {
+    /// Import was not in the flat header or was malformed.
+    Import,
+    /// Public modifier was not on a module's exportable declaration.
+    Public,
+    /// A module declared an entry point.
+    ModuleMain,
+}
+
+/// A project syntax failure with original source coordinates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectSyntaxError {
+    /// Category.
+    pub kind: ProjectSyntaxErrorKind,
+    /// Exact source span.
+    pub span: Span,
+}
+
+/// Project metadata collected by the parser, not inferred from source text
+/// after parsing. Only direct exports appear; private declarations remain
+/// in the ordinary typed body tree.
+#[derive(Debug, Default)]
+pub struct ProjectSyntax {
+    /// Header imports, in source order.
+    pub imports: Vec<crate::project::Import>,
+    /// Public declaration names, kinds and spans.
+    pub exports: Vec<Export>,
+    /// Project-specific syntax failures.
+    pub errors: Vec<ProjectSyntaxError>,
+}
+
+/// Parsed body and project syntax from one loaded file.
+#[derive(Debug)]
+pub struct ParsedProjectFile {
+    /// Original file identity.
+    pub file: String,
+    /// Program or module, as established by the loader.
+    pub kind: crate::project::FileKind,
+    /// Parsed body. A module has no synthetic main function.
+    pub body: Option<crate::program::Program>,
+    /// Imports, exports and project-specific syntax failures.
+    pub syntax: ProjectSyntax,
+    /// The ordinary parser and lexer diagnostics in original coordinates.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Parse a loaded project file using the program grammar, with contextual
+/// module/import/public support. Cross-file type resolution and checking
+/// are later Wave 1 steps; this API does not change the one-file commands.
+pub fn parse_project_file(file: &crate::project::SourceFile) -> ParsedProjectFile {
+    let (tokens, mut diagnostics) = crate::lex::lex_project_file(&file.source, &file.file);
+    let mut syntax = ProjectSyntax::default();
+    let body = program::parse_project(tokens, &mut diagnostics, file, &mut syntax);
+    ParsedProjectFile {
+        file: file.file.clone(),
+        kind: file.kind,
+        body,
+        syntax,
+        diagnostics,
+    }
+}
+
 /// Parse a source file holding any kind of top-level declaration.
 pub fn parse_program(src: &str, file: &str) -> (Option<Program>, Vec<Diagnostic>) {
     let (tokens, mut diags) = lex(src, file);

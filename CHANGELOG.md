@@ -23,8 +23,14 @@ The first Wave 1 component loads an entry and its flat sibling import closure,
 retains original source spans, sorts files and diagnostics, deduplicates shared
 imports and reports import cycles and invalid targets. Seven real-filesystem
 regressions cover success, failures and symlink rejection. This is internal
-compiler groundwork: parser, visibility, qualified types, check/build/run and
-Rust lowering are not yet connected; P1/P4/P5 stay incomplete.
+compiler groundwork. The project parser now reads contextual module, import
+and public forms into native body trees with original spans, records top-level
+exports, and resolves direct qualified exports against the actual imported
+module declarations. Private, missing, ambiguous and indirectly imported names
+are rejected. Thirteen real-filesystem regressions cover this foundation.
+Qualified expression/type checking, registered cross-file diagnostics, the
+check/build/run integration and Rust lowering are not yet connected;
+P1/P4/P5 stay incomplete.
 
 ### Changed — RFC-0014 owner decisions for modules and typed interop (#110)
 

@@ -127,7 +127,10 @@ impl P {
             let line = self.span().start_line;
             match self.peek() {
                 Tok::Eof | Tok::Keyword("fn") => break,
-                Tok::Keyword("end") if matches!(word(self.peek_at(1)), Some("fn" | "program")) => {
+                Tok::Keyword("end")
+                    if (word(self.peek_at(1)) == Some("fn")
+                        || word(self.peek_at(1)) == Some(self.file_word)) =>
+                {
                     break;
                 }
                 Tok::Keyword("end") => depth -= 1,
@@ -599,7 +602,7 @@ impl P {
             match self.peek().clone() {
                 Tok::Eof => return Stop::Eof(at),
                 Tok::Keyword("end") => match word(self.peek_at(1)) {
-                    Some("program") => return Stop::Abrupt(at),
+                    Some(w) if w == self.file_word => return Stop::Abrupt(at),
                     Some("fn") => return Stop::EndFn(at),
                     _ => return Stop::End(self.block_end(true, "")),
                 },
@@ -932,7 +935,7 @@ impl P {
             let stop = match self.peek().clone() {
                 Tok::Eof => Some(Stop::Eof(at)),
                 Tok::Keyword("end") => Some(match word(self.peek_at(1)) {
-                    Some("program") => Stop::Abrupt(at),
+                    Some(w) if w == self.file_word => Stop::Abrupt(at),
                     Some("fn") => Stop::EndFn(at),
                     _ => Stop::End(self.block_end(true, "")),
                 }),
@@ -1106,7 +1109,7 @@ impl P {
             self.skip_newlines();
             let at = self.span();
             match self.peek().clone() {
-                Tok::Keyword("end") if word(self.peek_at(1)) != Some("program") => {
+                Tok::Keyword("end") if word(self.peek_at(1)) != Some(self.file_word) => {
                     let end_at = self.bump().span;
                     if !self.at_line_end() {
                         let mut last = end_at;
