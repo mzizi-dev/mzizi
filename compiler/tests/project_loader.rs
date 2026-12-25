@@ -350,3 +350,236 @@ fn resolution_does_not_accept_ambiguous_or_invalid_declaration_trees() {
         Err(ResolveExportError::InvalidProject)
     );
 }
+
+#[test]
+fn qualified_ast_references_resolve_with_unique_nominal_identity() {
+    use mzizi_lang_compiler::{
+        expr::{ExprKind, Ty},
+        parse::QualifiedUse,
+        program::StmtKind,
+        project::parse_loaded,
+    };
+    let d = Fixture::new();
+    d.write("main.mz", "program main\n import geo\n import other\n fn main\n   let p: geo.point = geo.point(x = 1.0)\n   let q: other.point = other.point(x = 2.0)\n   let state: geo.direction = geo.direction.north\n   print(geo.measure(p))\n   print(\"{geo.measure(p)}\")\n   print(p.x)\n end fn main\nend program main\n");
+    d.write("geo.mz", "module geo\n public record point\n   field x: float\n end\n public enum direction\n   north\n   south\n end\n public fn measure(p: point): float\n   return p.x\n end fn measure\nend module geo\n");
+    d.write(
+        "other.mz",
+        "module other\n public record point\n   field x: float\n end\nend module other\n",
+    );
+    let parsed = parse_loaded(&d.load("main.mz"));
+    let entry = &parsed.files[0];
+    assert!(entry.diagnostics.is_empty(), "{:?}", entry.diagnostics);
+    assert!(
+        parsed.reference_errors().is_empty(),
+        "{:?}",
+        parsed.reference_errors()
+    );
+    let refs = &entry.syntax.references;
+    assert_eq!(
+        refs.iter()
+            .filter(|r| r.usage == QualifiedUse::Type)
+            .count(),
+        3
+    );
+    assert_eq!(
+        refs.iter()
+            .filter(|r| r.usage == QualifiedUse::Call)
+            .count(),
+        2
+    );
+    assert_eq!(
+        refs.iter()
+            .filter(|r| r.usage == QualifiedUse::Record)
+            .count(),
+        2
+    );
+    assert_eq!(
+        refs.iter()
+            .filter(|r| r.usage == QualifiedUse::Variant)
+            .count(),
+        1
+    );
+    let body = &entry.body.as_ref().unwrap().fns[0].body;
+    let StmtKind::Bind {
+        ty: Some(p_ty),
+        value: p,
+        ..
+    } = &body[0].kind
+    else {
+        panic!("missing binding")
+    };
+    let StmtKind::Bind { ty: Some(q_ty), .. } = &body[1].kind else {
+        panic!("missing binding")
+    };
+    assert_ne!(p_ty.ty, q_ty.ty);
+    assert_eq!(p_ty.ty.name(), "geo.point");
+    assert_eq!(q_ty.ty.name(), "other.point");
+    assert!(matches!(&p.kind, ExprKind::Record{name,..} if name == "geo.point"));
+    let sig = parsed
+        .function_signature("main.mz", "geo", "measure")
+        .unwrap();
+    assert_eq!(sig.params, [p_ty.ty]);
+    assert_eq!(sig.ret, Ty::Float);
+    assert_eq!(
+        refs.iter()
+            .find(|r| r.usage == QualifiedUse::Call)
+            .unwrap()
+            .span
+            .start_line,
+        8
+    );
+}
+
+#[test]
+fn actual_qualified_uses_reject_private_unknown_and_wrong_kind() {
+    use mzizi_lang_compiler::{
+        parse::QualifiedUse,
+        project::{ResolveExportError, parse_loaded},
+    };
+    let d = Fixture::new();
+    d.write("main.mz", "program main\n import lib\n fn main\n   lib.hidden()\n   lib.missing()\n   let n: lib.answer = 1\n   let x: unimported.point = 2\n end fn main\nend program main\n");
+    d.write("lib.mz", "module lib\n fn hidden\n end fn hidden\n public fn answer: int\n   return 42\n end fn answer\nend module lib\n");
+    let parsed = parse_loaded(&d.load("main.mz"));
+    assert!(
+        parsed.files[0].diagnostics.is_empty(),
+        "{:?}",
+        parsed.files[0].diagnostics
+    );
+    let errors = parsed.reference_errors();
+    assert_eq!(
+        errors
+            .iter()
+            .map(|e| (e.reference.usage, e.error, e.reference.span.start_line))
+            .collect::<Vec<_>>(),
+        [
+            (QualifiedUse::Call, ResolveExportError::PrivateName, 4),
+            (QualifiedUse::Call, ResolveExportError::UnknownName, 5),
+            (QualifiedUse::Type, ResolveExportError::WrongKind, 6),
+            (QualifiedUse::Type, ResolveExportError::NotImported, 7)
+        ]
+    );
+}
+
+#[test]
+fn nested_signature_nominal_ids_remain_distinct() {
+    use mzizi_lang_compiler::{
+        expr::{Ty, intern},
+        project::qualify_type,
+    };
+    let local = Ty::list(Ty::Record(intern("point")));
+    assert_ne!(qualify_type("a", local), qualify_type("b", local));
+    let imported = Ty::list(Ty::Record(intern("a.point")));
+    assert_eq!(qualify_type("b", imported), imported);
+}
+
+#[test]
+fn actual_existing_body_checker_accepts_public_calls_and_reports_wrong_nominal_type() {
+    use mzizi_lang_compiler::{
+        diagnostic::Severity,
+        project::{check_bodies, parse_loaded},
+    };
+    let d = Fixture::new();
+    d.write("main.mz", "program main\n import geo\n import other\n fn main\n   let p: geo.point = geo.point(x = 1.0)\n   print(geo.measure(p))\n   print(p.x)\n   let q: other.point = other.point(x = 2.0)\n   print(q.x)\n end fn main\nend program main\n");
+    d.write("geo.mz", "module geo\n public record point\n   field x: float\n end\n public fn measure(p: point): float\n   return p.x\n end fn measure\nend module geo\n");
+    d.write(
+        "other.mz",
+        "module other\n public record point\n   field x: float\n end\nend module other\n",
+    );
+    let project = d.load("main.mz");
+    let parsed = parse_loaded(&project);
+    let diagnostics = check_bodies(&project, &parsed).unwrap();
+    assert!(
+        !diagnostics.iter().any(|d| d.severity == Severity::Error),
+        "{diagnostics:?}"
+    );
+    d.write("main.mz", "program main\n import geo\n import other\n fn main\n   let q: other.point = other.point(x = 2.0)\n   print(geo.measure(q))\n end fn main\nend program main\n");
+    let project = d.load("main.mz");
+    let errors = check_bodies(&project, &parse_loaded(&project)).unwrap();
+    assert!(
+        errors.iter().any(|d| d.code == "MZ0905"
+            && d.file == "main.mz"
+            && d.say.contains("geo.point")
+            && d.say.contains("other.point")),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn wrong_cross_file_argument_and_module_body_errors_keep_file_identity() {
+    use mzizi_lang_compiler::project::{check_bodies, parse_loaded};
+    let d = Fixture::new();
+    d.write("main.mz","program main\n import lib\n fn main\n   print(lib.answer(\"bad\"))\n end fn main\nend program main\n");
+    d.write("lib.mz","module lib\n public fn answer(x: int): int\n   return \"bad\"\n end fn answer\nend module lib\n");
+    let p = d.load("main.mz");
+    let errors = check_bodies(&p, &parse_loaded(&p)).unwrap();
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.code == "MZ0905" && d.file == "main.mz"),
+        "{errors:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.file == "lib.mz" && d.span.start_line == 3),
+        "{errors:?}"
+    );
+    assert!(
+        !errors.iter().any(|d| d.code == "MZ0902"),
+        "module must not need main: {errors:?}"
+    );
+}
+
+#[test]
+fn imported_enum_variant_does_not_leak_as_bare_name() {
+    use mzizi_lang_compiler::{
+        diagnostic::Severity,
+        project::{check_bodies, parse_loaded},
+    };
+    let d = Fixture::new();
+    d.write(
+        "lib.mz",
+        "module lib\n public enum color\n   red\n   green\n end\nend module lib\n",
+    );
+    d.write("main.mz","program main\n import lib\n fn main\n   let c: lib.color = lib.color.red\n   print(c is lib.color.red)\n end fn main\nend program main\n");
+    let p = d.load("main.mz");
+    let errors = check_bodies(&p, &parse_loaded(&p)).unwrap();
+    assert!(
+        !errors.iter().any(|d| d.severity == Severity::Error),
+        "{errors:?}"
+    );
+    d.write("main.mz","program main\n import lib\n fn main\n   let c: lib.color = red\n   print(c is lib.color.red)\n end fn main\nend program main\n");
+    let p = d.load("main.mz");
+    let errors = check_bodies(&p, &parse_loaded(&p)).unwrap();
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.severity == Severity::Error && d.file == "main.mz"),
+        "{errors:?}"
+    );
+}
+
+#[test]
+fn imported_namespace_cannot_be_shadowed_by_a_parameter_or_local() {
+    use mzizi_lang_compiler::project::{check_bodies, parse_loaded};
+    let d = Fixture::new();
+    d.write(
+        "lib.mz",
+        "module lib\n public fn answer: int\n   return 1\n end fn answer\nend module lib\n",
+    );
+    d.write("main.mz","program main\n import lib\n fn f(lib: int): int\n   return lib\n end fn f\n fn main\n   let lib = 2\n   print(lib.answer())\n end fn main\nend program main\n");
+    let p = d.load("main.mz");
+    let errors = check_bodies(&p, &parse_loaded(&p)).unwrap();
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.span.start_line == 3 && d.say.contains("imported module")),
+        "{errors:?}"
+    );
+    assert!(
+        errors
+            .iter()
+            .any(|d| d.span.start_line == 7 && d.say.contains("imported module")),
+        "{errors:?}"
+    );
+}

@@ -423,13 +423,50 @@ pub struct ParsedProject {
 
 /// Parse the actual import closure without concatenating or rewriting source.
 pub fn parse_loaded(project: &Project) -> ParsedProject {
+    // First collect declaration identities from real recovered body trees.
+    // A qualified type can refer forward to a sibling, so the second pass
+    // uses that sibling's actual declaration kinds, not a spelling heuristic.
+    let preliminary: Vec<_> = project
+        .files
+        .iter()
+        .map(crate::parse::parse_project_file)
+        .collect();
+    let catalog: BTreeMap<_, _> = preliminary
+        .iter()
+        .filter_map(|f| {
+            let body = f.body.as_ref()?;
+            let declarations = body
+                .fns
+                .iter()
+                .map(Declaration::Function)
+                .chain(body.records.iter().map(Declaration::Record))
+                .chain(body.enums.iter().map(Declaration::Enum));
+            Some((
+                body.name.clone(),
+                declarations
+                    .map(|d| (d.name().to_owned(), d.kind()))
+                    .collect::<Vec<_>>(),
+            ))
+        })
+        .collect();
+    let files = project
+        .files
+        .iter()
+        .map(|file| {
+            let mut members = BTreeMap::new();
+            for import in &file.imports {
+                if let Some(declarations) = catalog.get(&import.name) {
+                    for (name, kind) in declarations {
+                        members.insert(format!("{}.{name}", import.name), *kind);
+                    }
+                }
+            }
+            crate::parse::parse_project_file_with_members(file, &members)
+        })
+        .collect();
     ParsedProject {
         entry: project.entry.clone(),
-        files: project
-            .files
-            .iter()
-            .map(crate::parse::parse_project_file)
-            .collect(),
+        files,
         loader_errors: project.diagnostics.clone(),
     }
 }
@@ -489,9 +526,106 @@ pub enum ResolveExportError {
     PrivateName,
     /// The name has multiple definitions.
     AmbiguousName,
+    /// The reference uses a function, record or enum in the wrong position.
+    WrongKind,
+}
+
+/// A rejected actual parsed qualified reference.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ReferenceError {
+    /// Entry-relative file.
+    pub file: String,
+    /// The specific source reference.
+    pub reference: crate::parse::QualifiedReference,
+    /// Why the resolution failed.
+    pub error: ResolveExportError,
+}
+
+/// Qualify the nominal identity of types written locally in a declaration
+/// before exposing its signature to an importing module. Already qualified
+/// identities are preserved, including those nested in containers.
+pub fn qualify_type(module: &str, ty: crate::expr::Ty) -> crate::expr::Ty {
+    use crate::expr::{Ty, intern};
+    match ty {
+        Ty::Record(n) if !n.contains('.') => Ty::Record(intern(&format!("{module}.{n}"))),
+        Ty::Enum(n) if !n.contains('.') => Ty::Enum(intern(&format!("{module}.{n}"))),
+        Ty::Result((a, b)) => Ty::result(qualify_type(module, *a), qualify_type(module, *b)),
+        Ty::List(t) => Ty::list(qualify_type(module, *t)),
+        Ty::Option(t) => Ty::option(qualify_type(module, *t)),
+        Ty::Map((a, b)) => Ty::map(qualify_type(module, *a), qualify_type(module, *b)),
+        Ty::Set(t) => Ty::set(qualify_type(module, *t)),
+        Ty::Func(sig) => Ty::func(
+            sig.params
+                .iter()
+                .map(|t| qualify_type(module, *t))
+                .collect(),
+            qualify_type(module, sig.ret),
+        ),
+        other => other,
+    }
 }
 
 impl ParsedProject {
+    /// Validate references captured in the actual parsed AST against public
+    /// declarations of direct imports. Visibility checks are not a substitute
+    /// for the later full expression/type checker.
+    pub fn reference_errors(&self) -> Vec<ReferenceError> {
+        use crate::parse::{ExportKind, QualifiedUse};
+        self.files
+            .iter()
+            .flat_map(|file| {
+                file.syntax.references.iter().filter_map(|reference| {
+                    let result = self
+                        .resolve_export(&file.file, &reference.module, &reference.name)
+                        .and_then(|decl| {
+                            let valid = match reference.usage {
+                                QualifiedUse::Type => {
+                                    matches!(decl.kind(), ExportKind::Record | ExportKind::Enum)
+                                }
+                                QualifiedUse::Call | QualifiedUse::Value => {
+                                    decl.kind() == ExportKind::Function
+                                }
+                                QualifiedUse::Record => decl.kind() == ExportKind::Record,
+                                QualifiedUse::Variant => decl.kind() == ExportKind::Enum,
+                            };
+                            if valid {
+                                Ok(())
+                            } else {
+                                Err(ResolveExportError::WrongKind)
+                            }
+                        });
+                    result.err().map(|error| ReferenceError {
+                        file: file.file.clone(),
+                        reference: reference.clone(),
+                        error,
+                    })
+                })
+            })
+            .collect()
+    }
+
+    /// A directly imported public function's signature with stable nominal
+    /// identity for all local and nested types.
+    pub fn function_signature(
+        &self,
+        importer: &str,
+        module: &str,
+        name: &str,
+    ) -> Result<crate::expr::FnSig, ResolveExportError> {
+        use crate::expr::{FnSig, Ty};
+        match self.resolve_export(importer, module, name)? {
+            Declaration::Function(f) => Ok(FnSig {
+                params: f
+                    .params
+                    .iter()
+                    .map(|p| qualify_type(module, p.ty.ty))
+                    .collect(),
+                ret: f.ret.map_or(Ty::Nothing, |r| qualify_type(module, r.ty)),
+            }),
+            _ => Err(ResolveExportError::WrongKind),
+        }
+    }
+
     /// Resolve a qualified reference through the importing file's direct
     /// imports, then the actual target body and public export metadata.
     /// Transitive imports never grant visibility.
@@ -551,4 +685,115 @@ impl ParsedProject {
         }
         Ok(declaration)
     }
+}
+
+/// The body checker refuses to operate on a project with invalid source or
+/// unresolved qualified references. The caller retains the corresponding
+/// loader/parser/reference errors for the future registered diagnostic layer.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum BodyCheckError {
+    /// The source closure or parser failed.
+    InvalidSource,
+    /// At least one actual qualified reference is invalid.
+    InvalidReference,
+}
+
+/// Type-check every local body through the existing expression checker using
+/// actual public, directly imported signatures and nominal declarations.
+/// This foundation is not a complete Wave 1 acceptance check: the internal
+/// name-conflict reports still need the RFC-0014 diagnostic registrations and
+/// cross-file CLI integration.
+pub fn check_bodies(
+    project: &Project,
+    parsed: &ParsedProject,
+) -> Result<Vec<crate::diagnostic::Diagnostic>, BodyCheckError> {
+    use crate::diagnostic::Severity;
+    use crate::program::{BodyNamespace, FnDecl};
+    if !parsed.loader_errors.is_empty()
+        || parsed.files.iter().any(|file| {
+            file.body.is_none()
+                || !file.syntax.errors.is_empty()
+                || file
+                    .diagnostics
+                    .iter()
+                    .any(|d| d.severity == Severity::Error)
+        })
+    {
+        return Err(BodyCheckError::InvalidSource);
+    }
+    if !parsed.reference_errors().is_empty() {
+        return Err(BodyCheckError::InvalidReference);
+    }
+    fn qualify_fn(module: &str, f: &FnDecl, qualified_name: bool) -> FnDecl {
+        let mut result = f.clone();
+        if qualified_name {
+            result.name = format!("{module}.{}", result.name);
+        }
+        for p in &mut result.params {
+            p.ty.ty = qualify_type(module, p.ty.ty);
+        }
+        if let Some(ret) = &mut result.ret {
+            ret.ty = qualify_type(module, ret.ty);
+        }
+        // External function bodies are never checked or lowered here.
+        result.body.clear();
+        result
+    }
+    let mut diagnostics = Vec::new();
+    for file in &parsed.files {
+        let source = project
+            .files
+            .iter()
+            .find(|f| f.file == file.file)
+            .ok_or(BodyCheckError::InvalidSource)?;
+        let body = file.body.as_ref().ok_or(BodyCheckError::InvalidSource)?;
+        let mut ns = BodyNamespace {
+            module: file.kind == FileKind::Module,
+            imports: file.syntax.imports.iter().map(|i| i.name.clone()).collect(),
+            ..BodyNamespace::default()
+        };
+        for import in &file.syntax.imports {
+            let name = format!("{}.mz", import.name);
+            let target = parsed
+                .files
+                .iter()
+                .find(|f| f.file == name)
+                .ok_or(BodyCheckError::InvalidSource)?;
+            for export in &target.syntax.exports {
+                let declaration = parsed
+                    .resolve_export(&file.file, &import.name, &export.name)
+                    .map_err(|_| BodyCheckError::InvalidReference)?;
+                match declaration {
+                    Declaration::Function(f) => {
+                        ns.functions.push(qualify_fn(&import.name, f, true))
+                    }
+                    Declaration::Record(r) => {
+                        let mut record = r.clone();
+                        record.name = format!("{}.{}", import.name, record.name);
+                        for field in &mut record.fields {
+                            field.ty.ty = qualify_type(&import.name, field.ty.ty);
+                        }
+                        record.methods = record
+                            .methods
+                            .iter()
+                            .map(|m| qualify_fn(&import.name, m, false))
+                            .collect();
+                        ns.records.push(record);
+                    }
+                    Declaration::Enum(e) => {
+                        let mut en = e.clone();
+                        en.name = format!("{}.{}", import.name, en.name);
+                        ns.enums.push(en);
+                    }
+                }
+            }
+        }
+        diagnostics.extend(crate::program::check_with_namespace(
+            body,
+            &source.file,
+            &source.source,
+            &ns,
+        ));
+    }
+    Ok(diagnostics)
 }

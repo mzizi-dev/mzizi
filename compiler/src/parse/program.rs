@@ -53,23 +53,40 @@ pub(super) fn parse(
     lex_diags: &mut Vec<Diagnostic>,
     file: &str,
 ) -> Option<Program> {
-    parse_inner(tokens, lex_diags, file, None)
+    parse_inner(
+        tokens,
+        lex_diags,
+        file,
+        None,
+        &[],
+        &std::collections::BTreeMap::new(),
+    )
 }
 
 pub(super) fn parse_project(
     tokens: Vec<Token>,
     lex_diags: &mut Vec<Diagnostic>,
     source: &crate::project::SourceFile,
+    members: &std::collections::BTreeMap<String, super::ExportKind>,
     syntax: &mut super::ProjectSyntax,
 ) -> Option<Program> {
-    parse_inner(tokens, lex_diags, &source.file, Some((source.kind, syntax)))
+    parse_inner(
+        tokens,
+        lex_diags,
+        &source.file,
+        Some((source.kind, syntax)),
+        &source.imports,
+        members,
+    )
 }
 
 fn parse_inner(
     tokens: Vec<Token>,
     lex_diags: &mut Vec<Diagnostic>,
     file: &str,
-    project: Option<(crate::project::FileKind, &mut super::ProjectSyntax)>,
+    mut project: Option<(crate::project::FileKind, &mut super::ProjectSyntax)>,
+    imports: &[crate::project::Import],
+    members: &std::collections::BTreeMap<String, super::ExportKind>,
 ) -> Option<Program> {
     // The ordinary forward declaration scans need to see a contextual public
     // declaration exactly like its private counterpart. Only the scan copy
@@ -125,6 +142,14 @@ fn parse_inner(
         .map(|d| d.span)
         .collect();
     let mut p = P {
+        project_mode: project.is_some(),
+        imports: imports
+            .iter()
+            .map(|i| i.name.clone())
+            .collect::<Vec<_>>()
+            .into(),
+        members: Rc::new(members.clone()),
+        references: Vec::new(),
         file_word: if project
             .as_ref()
             .is_some_and(|(kind, _)| *kind == crate::project::FileKind::Module)
@@ -156,7 +181,14 @@ fn parse_inner(
         nest: 0,
         too_deep: false,
     };
-    let program = p.program(project);
+    let program = p.program(
+        project
+            .as_mut()
+            .map(|(kind, syntax)| (*kind, &mut **syntax)),
+    );
+    if let Some((_, syntax)) = project {
+        syntax.references = std::mem::take(&mut p.references);
+    }
     // The minimum read under a unary `-` (§3.1) is no error, so its `MZ0103` goes, wherever
     // the literal was lexed: the program's own lexer, or an interpolation's.
     let folded = std::mem::take(&mut p.folded);
@@ -215,6 +247,10 @@ enum Stop {
 }
 
 struct P {
+    project_mode: bool,
+    imports: Rc<[String]>,
+    members: Rc<std::collections::BTreeMap<String, super::ExportKind>>,
+    references: Vec<super::QualifiedReference>,
     file_word: &'static str,
     toks: Vec<Token>,
     pos: usize,
@@ -1231,6 +1267,37 @@ impl P {
             };
         };
         self.bump();
+        if self.project_mode && matches!(self.peek(), Tok::Dot) {
+            use super::{ExportKind, QualifiedReference, QualifiedUse};
+            self.bump();
+            let member_at = self.span();
+            let Tok::Ident(member) = self.peek().clone() else {
+                self.err(
+                    "MZ0306",
+                    member_at,
+                    "a qualified type needs a member after the dot",
+                );
+                return TypeRef {
+                    ty: Ty::Error,
+                    span: join(at, self.prev()),
+                };
+            };
+            self.bump();
+            let span = join(at, member_at);
+            let qualified = format!("{name}.{member}");
+            let ty = match self.members.get(&qualified) {
+                Some(ExportKind::Record) => Ty::Record(intern(&qualified)),
+                Some(ExportKind::Enum) => Ty::Enum(intern(&qualified)),
+                _ => Ty::Error,
+            };
+            self.references.push(QualifiedReference {
+                module: name,
+                name: member,
+                usage: QualifiedUse::Type,
+                span,
+            });
+            return self.list_suffix(TypeRef { ty, span });
+        }
         if name == "result" && matches!(self.peek(), Tok::LParen) {
             return self.result_type(at);
         }
@@ -2630,6 +2697,73 @@ impl P {
 
     fn name_or_call(&mut self, name: String, at: Span) -> Expr {
         self.bump();
+        if self.project_mode
+            && self.imports.contains(&name)
+            && matches!(self.peek(), Tok::Dot)
+            && let Tok::Ident(member) = self.peek_at(1).clone()
+        {
+            use super::{ExportKind, QualifiedReference, QualifiedUse};
+            self.bump();
+            let member_at = self.bump().span;
+            let name_span = join(at, member_at);
+            let qualified = format!("{name}.{member}");
+            let kind = self.members.get(&qualified).copied();
+            let usage = if matches!(self.peek(), Tok::LParen) {
+                if kind == Some(ExportKind::Record) {
+                    QualifiedUse::Record
+                } else {
+                    QualifiedUse::Call
+                }
+            } else if kind == Some(ExportKind::Enum)
+                && matches!(self.peek(), Tok::Dot)
+                && matches!(self.peek_at(1), Tok::Ident(_))
+            {
+                QualifiedUse::Variant
+            } else {
+                QualifiedUse::Value
+            };
+            self.references.push(QualifiedReference {
+                module: name,
+                name: member,
+                usage,
+                span: name_span,
+            });
+            return match usage {
+                QualifiedUse::Record => self.record_literal(qualified, name_span),
+                QualifiedUse::Call => {
+                    let (args, close) = self.args();
+                    Expr {
+                        kind: ExprKind::Call {
+                            name: qualified,
+                            name_span,
+                            args,
+                            labelled: false,
+                        },
+                        span: join(at, close),
+                    }
+                }
+                QualifiedUse::Variant => {
+                    self.bump();
+                    let variant_at = self.span();
+                    let variant = self.bump();
+                    let Tok::Ident(v) = variant.kind else {
+                        unreachable!("checked lookahead")
+                    };
+                    Expr {
+                        kind: ExprKind::Variant {
+                            enum_name: qualified,
+                            name: v,
+                            name_span: variant_at,
+                        },
+                        span: join(at, variant_at),
+                    }
+                }
+                _ => Expr {
+                    kind: ExprKind::Name(qualified),
+                    span: name_span,
+                },
+            };
+        }
         // `connection_state.offline`: a variant named with its enum (RFC-0013 §3.1).
         if matches!(self.peek(), Tok::Dot)
             && self.enum_names.contains(&name)
@@ -3031,6 +3165,10 @@ impl P {
             }
         }
         let mut sub = P {
+            project_mode: self.project_mode,
+            imports: Rc::clone(&self.imports),
+            members: Rc::clone(&self.members),
+            references: Vec::new(),
             file_word: self.file_word,
             toks,
             pos: 0,
@@ -3075,6 +3213,7 @@ impl P {
         }
         self.skipped.append(&mut sub.skipped);
         self.diags.append(&mut sub.diags);
+        self.references.append(&mut sub.references);
         self.suppress.append(&mut sub.suppress);
         self.folded.append(&mut sub.folded);
         if failed {

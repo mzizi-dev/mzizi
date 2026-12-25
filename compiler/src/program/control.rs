@@ -30,13 +30,14 @@ pub fn variant_owner<'e>(
     want: Option<&str>,
 ) -> Result<&'e str, Vec<&'e str>> {
     if let Some(w) = want
+        && !w.contains('.')
         && let Some(e) = enums.iter().find(|e| e.name == w && e.has(name))
     {
         return Ok(&e.name);
     }
     let owners: Vec<&str> = enums
         .iter()
-        .filter(|e| e.has(name))
+        .filter(|e| !e.name.contains('.') && e.has(name))
         .map(|e| e.name.as_str())
         .collect();
     match owners.as_slice() {
@@ -128,7 +129,7 @@ pub(super) fn check_enums(
     // naming the first enum that has the variant. Uses of the name still read as the
     // variant wherever a variant fits, so the clash is reported here only.
     for (name, f) in fns {
-        if let Some(e) = enums.iter().find(|e| e.has(name)) {
+        if let Some(e) = enums.iter().find(|e| !e.name.contains('.') && e.has(name)) {
             diags.push(Diagnostic::error(
                 "MZ0921",
                 file,
@@ -708,7 +709,7 @@ impl FnCheck<'_> {
         if self.visible(n).is_some() {
             return false;
         }
-        self.enums.iter().any(|d| d.has(n))
+        self.enums.iter().any(|d| !d.name.contains('.') && d.has(n))
             || (!self.fns.contains_key(n) && !self.sites.iter().any(|s| s.name == n))
     }
 
@@ -747,6 +748,7 @@ impl FnCheck<'_> {
         if let ExprKind::Name(n) = &e.kind
             && self.may_be_variant(n)
             && let Ty::Enum(en) = want
+            && !en.contains('.')
             && self.enums.iter().any(|d| d.name == en && d.has(n))
         {
             self.bare_ok_error(n, e.span, want);
@@ -768,6 +770,9 @@ impl FnCheck<'_> {
         let Ty::Enum(en) = other else {
             return None;
         };
+        if en.contains('.') {
+            return None;
+        }
         let decl = self.enums.iter().find(|d| d.name == en)?;
         if decl.has(name) {
             self.bare_ok_error(name, at, other);
@@ -1215,7 +1220,7 @@ impl FnCheck<'_> {
         match (&v.kind, scrut) {
             (ExprKind::Error, _) => None,
 
-            (ExprKind::Name(n), Ty::Enum(e)) if self.may_be_variant(n) => {
+            (ExprKind::Name(n), Ty::Enum(e)) if self.may_be_variant(n) && !e.contains('.') => {
                 let decl = self.enums.iter().find(|d| d.name == e)?;
                 if decl.has(n) {
                     return Some(Key::Variant(n.clone()));

@@ -27,10 +27,12 @@ compiler groundwork. The project parser now reads contextual module, import
 and public forms into native body trees with original spans, records top-level
 exports, and resolves direct qualified exports against the actual imported
 module declarations. Private, missing, ambiguous and indirectly imported names
-are rejected. Thirteen real-filesystem regressions cover this foundation.
-Qualified expression/type checking, registered cross-file diagnostics, the
-check/build/run integration and Rust lowering are not yet connected;
-P1/P4/P5 stay incomplete.
+are rejected. Qualified calls, record construction, enum variants and type
+annotations now enter the existing body checker with direct public imported
+declarations and distinct nominal identities. Namespace shadowing and
+unqualified imported enum variants are rejected. Twenty real-filesystem
+regressions cover the foundation. The registered RFC-0014 diagnostics,
+path-aware CLI and Rust lowering are still incomplete; P1/P4/P5 stay open.
 
 ### Changed — RFC-0014 owner decisions for modules and typed interop (#110)
 
