@@ -27,6 +27,170 @@ carry no pull request number.
 - **Q1 decided, design only** (owner, 2026-10-21: "approve RFC-0016 design only"). The design is approved as design. No exception to the Phase 0 gate is granted, so no build wave (W2 to W6) starts, and CHARTER.md is unchanged; the §3 charter text stays a proposal. Confirmed the same day: the charter text and the build waves wait for the Phase 0 gate together. The container target's scope is recorded: a standard OCI image, built with Docker by default and run by any OCI runtime (W3 would also check it with Podman).
 - **Brought up to date with `staging` (2026-10-21).** The `LANGUAGE-TRACKER.md` P11 row keeps this PR's evidence and "done when" and adds #121's record of the owner's 2026-10-20 target decision; RFC-0016 §8.1 quotes the same row. RFC-0016's note on the overlap with #121 now says #121 is on `staging`, and the cargo-deny musl citation moves from `supply-chain.yml:62` to line 65, where #124 left it. No design change.
 
+### Changed — `portal` documented as deliberately open surface (#5)
+
+- **`primitives/README.md`, `design/RFC-0001-syntax.md` §1.5 and `design/RFC-0006-contracts.md` §8.4** say what the `portal` attribute on the primitives' root elements is: an ordinary view attribute that carries the component's documentation URL, `https://mzizi.dev/components/<kebab-case name>`, by convention. Neither of the issue's other options was taken: making it first-class is an RFC-0001 §1.5 amendment that has not been made, and deleting it would have changed the frozen benchmark task specs and the Mzizi arm's prompt. Docs only: no code or `.mz` file changed. Contributed by @Ggboykxz (#131).
+
+### Changed — CHARTER.md §1 says what `mz build` lowers (#46)
+
+- **`CHARTER.md` §1, "What Mzizi is":** the paragraph's last sentence, "It emits no Rust yet.", is replaced, because `mz build` lowers a `service` to Rust, and `mz build` and `mz run` lower a `program`. Docs only: no code changed, and "That is the design and the goal, not the state" is untouched. Contributed by @Ggboykxz (#130).
+
+### Fixed — a `match` in a service handler is one `MZ0410`, as in a view (#65)
+
+- **`mz check`:** a `match` line in a service handler is now the same one error a `match` in a view is: `MZ0410`, the whole block skipped, no fix. It was the handler's catch-all `MZ0811`, which recovered a single line, so the arms and the statements after the block cascaded into their own errors, and `mz fix` could then delete a correct line. The statements after the block are still checked. Contributed by @Ggboykxz (#129).
+- A handler whose `respond` lines are all inside the skipped block is not also reported as a path without a `respond` (`MZ0804`): the `match` is the one mistake.
+- Tested in `compiler/tests/services.rs`. No syntax changed: views and handlers still have no `match`.
+
+### Changed — RFC-0014 owner decisions for modules and typed interop (#110)
+
+The owner approved Q1–3 and Q9–12: flat qualified modules, explicit exports,
+exact-pinned typed Rust companions without unsafe code, explicit first-fetch
+for external crates, and deferral of C ABI. Other Tier 2 decisions and Phase 0
+remain gated. No compiler behavior or benchmark claim changes in this entry.
+
+### Changed — roadmap index links current language and integration work
+
+The canonical roadmap now distinguishes the implemented native program and service
+lowering from unbuilt P1–P6 capabilities, links the existing M2, language research,
+component-first and Living Laboratory tracking, and corrects the superseded roadmap
+repository's archive status. Its unresolved decisions and Phase 0 measurement gate
+remain unchanged. No language behaviour, benchmark result or capability changed.
+
+### Added — pull request template (org standard)
+
+`.github/PULL_REQUEST_TEMPLATE.md` now gives new pull requests the org-standard sections: summary, linked issue(s), type of change, breaking change, testing and checklist. It was proposed by the org bootstrap, which adds standard files a repository is missing.
+
+- No compiler, language, diagnostic or benchmark change, and nothing about Mzizi was measured.
+
+### Fixed — signed integer minimum with leading zeroes (#107 O4)
+
+Decimal zeroes before the minimum's magnitude no longer cause a spurious MZ0103.
+Only the permitted unary minus form folds to `i64::MIN`; positive overflow, a
+larger magnitude, postfix calls and binary minus retain their existing diagnostics.
+The RFC and tracker record the existing decimal-literal rule, and the regression
+test runs the lowered Rust.
+
+### Security — `serde_json` pin moves from `=1.0.151` to `=1.0.157`
+
+`cargo deny` has failed on `main` since the 2026-12-14 weekly supply-chain run, and Dependabot #196 fails the same check, because the workspace still resolves `serde_json` 1.0.151. That version is covered by RUSTSEC-2026-0649, RUSTSEC-2026-0650 and RUSTSEC-2026-0659. The patched crate on crates.io is 1.0.157.
+
+- **Pins:** `benchmarks/runner/Cargo.toml`, `benchmarks/probe/Cargo.toml`, the B1–B5 Rust references, `compiler/src/lower.rs` `PINS` (so `mz build` packages), and the `rust` arm sandbox (`Cargo.toml` and committed `Cargo.lock`) now pin `serde_json =1.0.157`. RFC-0011 §8, `benchmarks/arms/rust/README.md` and `benchmarks/prompts/rust-guide.md` name the new pin. The Leptos sandbox lockfile's transitive `serde_json` moves with them. `rust-guide.md` was re-counted with the Qwen tokenizer named in `BUDGET.md`: 2154 tokens, 8012 bytes, SHA-256 `d6ed67dca19807b9f76cb2e8c90169c93a8438c6167854e858d7076d6ffedcf3`.
+- Checked: `cargo deny --config deny.toml check` on the workspace and on each B1–B5 reference. No compiler language change, and nothing about Mzizi was measured.
+
+### Changed — `dtolnay/rust-toolchain` pins move to the commit `v1` now names
+
+`workflow audit` failed on this pull request because zizmor 1.30.1 reported five `ref-version-mismatch` findings: the workflows pin `dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # v1`, and tag `v1` now points at `d915a31d3cb64096b97269d1c7dd6373c82e7d31`. Dependabot #196 is the same bump.
+
+- **`.github/workflows/ci.yml`** (three uses), **`publish-compiler.yml`**, and **`supply-chain.yml`:** the pin is now `dtolnay/rust-toolchain@d915a31d3cb64096b97269d1c7dd6373c82e7d31 # v1`.
+- No compiler, language or benchmark change.
+
+### Changed — staging wording removed from comments (2026-11-28)
+
+Comments in the release and Dependabot workflows no longer describe a `staging` branch; the repo is trunk-based. No behaviour changes.
+
+### Changed — CI is trunk-based: Dependabot targets main and no workflow names staging (2026-11-28)
+
+Closes #191. This repo has no `staging` branch, so `target-branch: staging` pointed Dependabot at a branch that does not exist and its version-update runs errored.
+
+- **`.github/dependabot.yml`:** the `target-branch` line is gone; Dependabot opens its pull requests against the default branch.
+- **`.github/workflows/`:** `ci.yml`, `changelog.yml` and `supply-chain.yml` no longer list `staging` in their `branches:` triggers, and `staging-version.yml` (a workflow that ran on a branch that is gone) is deleted.
+- No compiler, language or benchmark change. Checked: the workflow files parse and the changelog check passes on this entry.
+
+### Changed — README says where `mz` is installed from (mzizi-cli 0.14.1, 2026-11-24)
+
+The released `mz` is built in mzizi-dev/mzizi-cli and installs with `npx @nyuchi/mzizi-cli`, `npm i -g @nyuchi/mzizi-cli` or `cargo install mzizi-cli --locked`. The README's new "Install mz" section says so, and "Try it" says the in-repo `cargo run --bin mz` is the compiler's own test driver. No code change. The in-repo binary stays until the compiler's integration tests (`compiler/tests/*.rs`, which spawn it) have a new home; that is an owner decision.
+
+### Changed — the user-facing `mz` is gone from this repo; a test-only `mz-driver` stays (owner, 2026-11-24)
+
+Closes #189. The one `mz` binary is released from mzizi-dev/mzizi-cli (npm `@nyuchi/mzizi-cli`, crates.io `mzizi-cli`).
+
+- **`compiler/Cargo.toml`:** the `[[bin]] mz` and the default `cli` feature are replaced by `[[bin]] mz-driver` behind a non-default `driver` feature, so `cargo install mzizi-lang-compiler` installs nothing. The 14 integration tests that spawn the binary declare `required-features = ["driver"]`.
+- **Tests, benchmark scripts, CI and docs** run `cargo run --features driver --bin mz-driver` (and `cargo test --features driver`) where they ran `--bin mz`. Historical result logs under `benchmarks/results/` are unchanged.
+- Checked: `cargo test --features driver` (694 passed), `cargo clippy --all-targets --features driver -D warnings`, `cargo fmt --check`. Not checked: the workspace CI jobs and the benchmark scripts end to end; CI runs them.
+
+### Added — the compiler can be published to crates.io (owner, 2026-11-23)
+
+Refs mzizi-dev/mzizi-cli#3 (the one `mz` binary lives in mzizi-cli and depends on this crate as a library).
+
+- **`compiler/Cargo.toml`:** `publish = false` is gone; repository, homepage, keywords and categories are set; `exclude = ["tests/**"]` (the tests read the repo's examples). The binary is behind a new `cli` feature, on by default, so this repo's CI and benchmarks still run `cargo run --bin mz`; mzizi-cli depends on the crate with default features off. Crate version stays `0.0.0` in the tree: the version comes from the release tag (see the workflow).
+- **`compiler/embedded/`:** copies of the examples and the badge primitive that `src/harness.rs` compiles in, because a crate tarball contains nothing outside its directory. `tests/embedded_in_sync.rs` fails when a copy drifts from the original. No behaviour change.
+- **`.github/workflows/publish-compiler.yml`:** manual only, dry run by default; writes the tag's version into the crate and publishes with the `release` environment's `CARGO_REGISTRY_TOKEN`. Nothing is published by merging this.
+- Checked: `cargo test` (all green), `cargo publish --dry-run` packages and verifies. Not checked: a real publish.
+
+### Changed — the contracts state the Bundu floor, 45px, not 48 (owner, 2026-11-19 and 2026-11-20)
+
+- **`primitives/button.mz`:** the column clause is `every button_size height at_least 45`, the touch floor, where it was `at_least 48`. The design heights stay pinned beside it: `button_size.sm height is 48` and `button_size.default height is 56` are unchanged, so the sizes are still held at 48 and 56. The contract comment now names the floor and the pins. `mz contract ../primitives/button.mz` still evaluates this clause and reports any size under 45.
+- **`primitives/input.mz`:** `every input_size height at_least 45` (was 48). Its `sm` size stays drawn at 48, the design height from its class.
+- **`examples/connectivity_bar.mz`:** the Retry button's `button "Retry" min_height 45` (was 48). Its class `min-h-[48px]` stays, the design height above the floor.
+- **`primitives/README.md`:** the paragraph on what contracts buy says the line holds the table to the 45px floor, and that the design heights are pinned separately. It no longer calls 48 the floor.
+- **`compiler/tests/primitives.rs`, `compiler/tests/contracts.rs`, `compiler/src/contract.rs` (doc comment), `benchmarks/harness/tests/button_diff.rs`, `benchmarks/runner/tests/fixtures/button_syntax_error.mz`:** the pinned clause text and the expected diagnostic (`` `sm` is 40, below 45 ``) move to 45. No test was removed, skipped or weakened: the same mutations are still caught, and the connectivity-bar mutation still fails at 44px.
+- Not changed, on purpose: the benchmark task spec and reference under `benchmarks/tasks/button/`, the `benchmarks/prompts/` guides, and the deliberately broken fixture `benchmarks/harness/tests/fixtures/button_broken.mz`. They are inputs to recorded runs or to the kill-criterion case, and changing them would change what those runs measured. Nothing under `benchmarks/results/` changed.
+- No compiler constant holds the floor, so no `mz` diagnostic code changed. Nothing measured: this is a rule the components are held to.
+
+### Changed — the Bundu touch floor is 45px, and 24px on desktop (owner, 2026-11-19)
+
+- **`primitives/button.mz` and `primitives/input.mz`:** the header comments state the floor as 45px on touch and 24px on desktop. The ruling replaces the registry's 49px touch and 28px desktop floors and this repo's 48px wording. The contracts were left at 48 by this bullet; the entry above moves their floor clauses to 45, and the 48 and 56 sizes stay pinned as design heights. `button.mz`'s `sm` stays 48px by design.
+- **`primitives/README.md`:** the paragraph on what contracts buy says the one `at_least 48` line holds the table to 48, above the 45px touch floor. It no longer calls 48 the floor.
+- **`compiler/tests/contracts.rs`, `compiler/tests/primitives.rs`, `benchmarks/harness/tests/button_diff.rs`, `benchmarks/runner/tests/fixtures/button_syntax_error.mz`:** comments and the fixture's header name the 45px touch floor and the 48px component sizes that sit above it. No assertion changed, and the fixture's deliberate syntax error is kept.
+- No compiler constant holds the floor, so no `mz` diagnostic, contract evaluation or test expectation changed. Nothing measured: the floor is a rule the components are held to, not a result.
+
+## 2026-11-14
+
+### Changed — release prep for 2026-11-14 (third)
+
+- **`CHANGELOG.md`:** the `[Unreleased]` entry for the TypeScript arm's `hono` 4.13.18 and `@hono/node-server` 2.1.6 pins (#177) moves under `## 2026-11-14`, which the third release today carries. Docs only; no code changed.
+
+### Security — the TypeScript benchmark arm pins `hono` 4.13.18 and `@hono/node-server` 2.1.6 (2026-11-14, Refs #175, Refs #176)
+
+- **`benchmarks/arms/ts/sandbox/package.json` and `package-lock.json`:** `hono` moves from 4.13.10 to 4.13.18 and `@hono/node-server` from 2.1.5 to 2.1.6 (patches), the versions Dependabot proposed in #176 and #175 against `main`, which only takes release pull requests. They clear GHSA-jpvv-r467-5p4w, GHSA-7v5p-43qr-wch5, GHSA-qv5m-9pm6-hqp3, GHSA-92p4-j3wq-jmqx, GHSA-39q9-qp46-w8xg, GHSA-h25j-2p75-qj33 and GHSA-74fm-fwc7-3fwp. `npm install --package-lock-only` changed no other package. `benchmarks/arms/ts/README.md`'s pin table says why each version moved.
+- Checked: `npm audit` on the sandbox reports 0 vulnerabilities; `sandbox/install.sh` (`npm ci`) installs the lockfile unchanged; `benchmarks/arms/lib/self-test.sh ts` with `MZ_ARM_RUNTIME=local` holds as on 2026-10-29 (`b1-good` checks clean and 59 of 59 probe facts hold, `b1-bad-type` fails the check, `b1-bad-behaviour` fails 38 of 59 facts). The container image was not rebuilt. Benchmark sandbox only; no compiler, language or RFC change, and nothing about Mzizi was measured.
+
+### Changed — release prep for 2026-11-14 (second)
+
+- **`CHANGELOG.md`:** the `[Unreleased]` entry for the Python arm's `opentelemetry-api` 1.45.2 pin (#172) moves under `## 2026-11-14`, which the release re-cut carries. Docs only; no code changed.
+
+### Changed — release prep for 2026-11-14
+
+- **`CHANGELOG.md`:** the 13 `[Unreleased]` entries, from the 2026-11-04 render and contract work through function values (RFC-0018 wave 1, #169), conditional attributes (#168), the incumbent backend arms (#167) and the Dependabot rule (#166), move under `## 2026-11-14`, the day they are released to `main`. Docs only; no code changed.
+
+### Security — the Python benchmark arm pins `opentelemetry-api` 1.45.2 (2026-11-14, No issue: advisory fix)
+
+- **`benchmarks/arms/python/sandbox/requirements.txt`:** `opentelemetry-api` moves from 1.45.1 to 1.45.2 (a patch), which clears CVE-2026-126360. The org lockfile audit (`pip-audit`) failed on the 1.45.1 pin, first seen on the release PR #171. Checked: `pip-audit` 2.10.1 on the new file reports no known vulnerabilities, and the full pinned set installs with no other version change. The image was not rebuilt here, and the arm's `self-test.sh` was not re-run. Benchmark sandbox only; no compiler, language or RFC change, and nothing about Mzizi was measured.
+
+### Changed — Dependabot opens no major version bumps (2026-11-13, No issue: repository maintenance)
+
+- **`.github/dependabot.yml`:** the `github-actions` ecosystem now ignores `version-update:semver-major`, so a major bump arrives only when someone chooses it (owner, 2026-11-12). Security updates are not blocked by an `ignore` rule. No compiler, language, benchmark or RFC change.
+
+### Changed — the agent guide states the owner's release rule (2026-11-12, Refs mzizi-dev/mzizi-registry#661)
+
+- `AGENTS.md` state the owner's release rule: the owner approves major releases only; minor and patch releases (the `staging` → `main` release PR, its tag and the sync-back into `staging`) and merges of green PRs that have passed review are done by agents following the repo's playbook, without asking the owner (owner, 2026-11-02). The progress-report line that said report ticks never publish, release, merge or deploy without the owner's approval now says so for a major only. Merge method, the merge gate, auto-merge and the changelog rules are unchanged. Nothing served or published changes.
+
+### Added — the five incumbent backend arms: `ts`, `python`, `go`, `cpp`, `rust` (RFC-0009 §1)
+
+- **`benchmarks/arms/{ts,python,go,cpp,rust}/`** are the incumbent-language arms RFC-0009 §1 names for the `backend` family: TypeScript with Hono, Python with FastAPI (pydantic v2, uvicorn), Go with `net/http`, C++20 with cpp-httplib and nlohmann/json, Rust with axum. Each has an `arm.toml`, a `check.sh` (RFC-0009 §3's check: `tsc --noEmit` under `strict`, `pyright` in `standard` mode, `go build` then `go vet`, `clang++ -std=c++20 -fsyntax-only -Wall -Wextra`, `cargo check --locked`; exit 0, 1 or 2), a `serve.sh` for `mzprobe serve`, a `setup.sh`, and a sandbox: a Linux container image built from a `sandbox/Containerfile` with pinned dependencies (the TypeScript, Python and Rust lockfiles, the vendored cpp-httplib `v0.63.0` and nlohmann/json `v3.12.0` headers with a `NOTICE`, the Go and Rust base images by digest). A check runs with `--network none`. Serving publishes its port on loopback, which needs a network, so it is not offline (stated in each arm's README). `benchmarks/arms/lib/` holds the shared runner (`arm-run.sh`, which falls back to the host toolchain with `MZ_ARM_RUNTIME=local`), `build-image.sh`, `probe.sh` and `self-test.sh`.
+- **Each arm was verified against B1** (`benchmarks/tasks/b1-routing`) with `self-test.sh` on 2026-10-29: a known-good B1 solution written for the arm passes its check and all 59 probe facts, a type-error file fails its check with exit 1, and a file that type-checks but implements only the three GET routes fails 38 (`ts`), 35 (`python`), 35 (`go`), 34 (`cpp`) and 31 (`rust`) of the 59 facts. The fixtures are in each arm's `fixtures/` and are never shown to an author. This shows the arms build, serve and are probed; it measures nothing about a model or about Mzizi, and no episode has run.
+- **Five guides, `benchmarks/prompts/{ts,python,go,cpp,rust}-guide.md`**, balanced to the `backend` family's budget of 2210 tokens, the length of the existing `mzizi-be-guide.md`: 2193, 2160, 2208, 2202 and 2154 tokens (-0.8% to -2.5%), counted with the headline model's tokenizer and recorded in `benchmarks/prompts/BUDGET.md`. Each has the five sections of the UI guides, and its wrong-on-purpose block's output is the arm's real checker output (`verify-guide.sh`, now also running `ts`, `python`, `go` and `cpp` blocks, and under the bash 3.2 macOS ships).
+- The runner's guide-budget test now covers every family, not only `ui`: it reads the `backend` budget from `BUDGET.md` and fails a backend guide that changed without being re-measured, or left the ±5% band.
+
+### Changed — `mzprobe` waits for an HTTP answer, not a TCP connect
+
+- **`benchmarks/probe`'s readiness wait sends `GET /` and requires an HTTP status line.** A container runtime that publishes a port accepts connections before the server inside listens, so a bare connect started probing early (a known-bad Go candidate failed all 59 facts for that reason before the change, and 35 after). The probe crate's tests (`cargo test -p mzizi-benchmark-probe`) pass; the change affects no reference started by `mzprobe verify`.
+
+### Added — conditional attributes: `separator` sets `role` from `decorative` (RFC-0017 §6, U10, #153, 2026-11-07)
+
+- **A view attribute (or `text`) may be conditional:** `role = "none" when decorative else "separator"`, with `else <value> when <condition>` links and an optional plain final `else`. Conditions are a `when` element's (`<bool>`, `not <bool>`, `<name> is <variant or none>`). With no final `else` the attribute is absent when no guard holds; `none` as a value omits it. `ast::Attr` gains `guard` and `otherwise`; `Attr::canonical_value` puts the chain in the IR, so a component's hash moves when a condition does and no existing hash moves.
+- **Diagnostics, no new codes:** the checker reads each condition and value with `MZ0707`, `MZ0708`, `MZ0711` and `MZ0712`; an `else` with no `when` before it, or after a plain `else`, is `MZ0404`. Before, `role = "x" when y` was accepted and the tail silently dropped.
+- **`primitives/separator.mz`:** renders `role="none"` when decorative and `role="separator"` otherwise, and `aria-orientation="vertical"` only for a semantic vertical rule, as the registry's contract has it; `data-decorative` is gone. A static clause about a conditional attribute is unevaluable and a `render` clause tests it (`mz contract` passes, 11 clauses).
+- **Tested:** `compiler/tests/render.rs` (both axes and both settings, conditional `text`, an option guard), `compiler/tests/types.rs` (each diagnostic).
+- **`LANGUAGE-TRACKER.md` U10:** ❌ to 🟡 with evidence. **RFC-0017** §6 updated. Not claimed: nothing renders in a browser or on a server and nothing lowers to Rust. Mzizi stays Phase 0.
+- **Site/docs impact:** the view grammar gains `value when <condition> else <value>`; `separator`'s rendered attributes change.
+
+### Added — function values, RFC-0018 wave 1 (2026-11-07, Refs #153)
+
+- **In a `program`:** a parameter, `let` or `var` may have a function type, `fn(int): bool` (or `fn(text)` for a function that returns nothing); a `fn` of the program is passed by its bare name where one is expected; a value is called like a function, `check(x)`. A user `fn` can now take a function, which `map`, `filter` and the folds already could. Lowered to Rust `fn(…) -> …` pointers. `examples/fn_values.mz` runs in CI against `fn_values.expected`; `compiler/tests/program_fn_values.rs` has a test per diagnostic.
+- **Diagnostics:** new `MZ0977` for a function type in a record field, a collection, a result or a return type (not allowed yet), and for comparing function values. `MZ0909` is narrowed: a bare `fn` name is an error only where no function type is expected, and its `say` names the passed-by-name form. All registered in the language harness (a "function values" feature and the `MZ0977` code).
+- **Not built, and not claimed:** inline functions (RFC-0018 wave 2), captures, a function type in a record, collection or return, and `map`, `filter` and the folds taking anything but a named `fn`. `LANGUAGE-TRACKER.md` K5 moves from ❌ to 🟡 on exactly this; the circuit breaker's window filter still loops, because it needs a capture. Mzizi stays Phase 0.
+
 ### Added — RFC-0018, function values (draft), and a note on RFC-0013 §6.4 (2026-11-07, Refs #153)
 
 - **`design/RFC-0018-function-values.md`:** designs a function type (`fn(int): bool`), a named `fn` as a value, a call through a value, and an inline function that captures nothing, answering the owner's 2026-11-07 decision to reopen RFC-0013 §20 Q7 with non-capturing function values first. Captures are explicitly out of scope and are `MZ0978`. New codes `MZ0977` and `MZ0978` are reserved. **Draft: nothing is built.** `mz check` still answers `MZ0909` to a function used as a value outside `map`, `filter` and the folds.

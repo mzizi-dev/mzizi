@@ -246,7 +246,8 @@ Digits followed by `.` and anything else (a space, an operator, the end of the l
 
 **`int`'s minimum is the one literal a unary `-` may take.** `-` is the unary operator (§3.4),
 and `-9223372036854775808` is `int`'s minimum: the parser reads a `-` applied directly to the
-literal `9223372036854775808` as the value `i64::MIN`, and lowers it to `i64::MIN`. Only the
+literal `9223372036854775808` (with any number of leading decimal zeroes) as the value
+`i64::MIN`, and lowers it to `i64::MIN`. Only the
 unary `-` before the literal is read so, and only when no postfix method follows the literal. The
 literal alone, after a binary `-` (`x -9223372036854775808`), under a second `-`
 (`- -9223372036854775808`), or before a method (`-9223372036854775808.abs()`) is `MZ0103`,
@@ -825,8 +826,8 @@ end
   v0"). A `match` on an option is `MZ0711`, naming `when x is none` (§8). `switch` is `MZ0933`
   with the `exact` fix `match`, `default:` gets `else`, and a trailing `:` on a `case` line is
   deleted. Python's `case _` and Rust's `_ =>` wildcard are `MZ0933` with the `exact` fix `else`,
-  not a name `MZ0708` cannot find. RFC-0001 §4.7's `MZ0410` (`match` in a view) is unchanged:
-  views still have no `match`.
+  not a name `MZ0708` cannot find. RFC-0001 §4.7's `MZ0410` (`match` in a view or a service
+  handler) is unchanged: neither has a `match`.
 
 ### 7.3 Loops
 

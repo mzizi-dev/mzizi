@@ -253,14 +253,16 @@ pub struct Command {
 
 // ------------------------------------------------------------------- examples
 
-const HELLO: &str = include_str!("../../examples/hello.mz");
-const HELLO_OUT: &str = include_str!("../../examples/hello.expected");
-const FIB: &str = include_str!("../../examples/fib.mz");
-const RECORDS: &str = include_str!("../../examples/records.mz");
-const RECORDS_OUT: &str = include_str!("../../examples/records.expected");
-const TEXT_OPS: &str = include_str!("../../examples/text.mz");
-const TEXT_OPS_OUT: &str = include_str!("../../examples/text.expected");
-const FIB_OUT: &str = include_str!("../../examples/fib.expected");
+const HELLO: &str = include_str!("../embedded/examples/hello.mz");
+const HELLO_OUT: &str = include_str!("../embedded/examples/hello.expected");
+const FIB: &str = include_str!("../embedded/examples/fib.mz");
+const RECORDS: &str = include_str!("../embedded/examples/records.mz");
+const RECORDS_OUT: &str = include_str!("../embedded/examples/records.expected");
+const FN_VALUES: &str = include_str!("../embedded/examples/fn_values.mz");
+const FN_VALUES_OUT: &str = include_str!("../embedded/examples/fn_values.expected");
+const TEXT_OPS: &str = include_str!("../embedded/examples/text.mz");
+const TEXT_OPS_OUT: &str = include_str!("../embedded/examples/text.expected");
+const FIB_OUT: &str = include_str!("../embedded/examples/fib.expected");
 
 const BINDINGS: &str = "program bindings\n\n  fn main\n    let width: int = 6\n    let height = 7\n    var area = 0\n    area = width * height\n    print(\"area {area}\")\n  end fn main\n\nend program bindings\n";
 const WHEN: &str = "program sign\n\n  fn main\n    print(sign(-4))\n    print(sign(0))\n  end fn main\n\n  fn sign(n: int): text\n    when n < 0\n      return \"negative\"\n    else\n      when n is 0\n        return \"zero\"\n      end\n    end\n    return \"positive\"\n  end fn sign\n\nend program sign\n";
@@ -269,12 +271,12 @@ const ARITH_OUT: &str = "3\n-3\n-1\n7\n9\n6\n";
 const LOGIC_OUT: &str = "true\ntrue\ntrue\nfalse\ntrue\n";
 const LOGIC: &str = "program logic\n\n  fn main\n    let a = 3\n    print(a is 3 and not (a > 4))\n    print(a is not 3 or a <= 3)\n    print(\"apple\" < \"banana\")\n    print(true is false)\n    print(a >= 3)\n  end fn main\n\nend program logic\n";
 const TEXT: &str = "program texts\n\n  fn main\n    let name = \"Mzizi\"\n    print(\"hello, {name}: {1 + 1} \\{braces\\} and \\\"quotes\\\"\")\n  end fn main\n\nend program texts\n";
-const NUMBERS: &str = include_str!("../../examples/numbers.mz");
-const NUMBERS_OUT: &str = include_str!("../../examples/numbers.expected");
+const NUMBERS: &str = include_str!("../embedded/examples/numbers.mz");
+const NUMBERS_OUT: &str = include_str!("../embedded/examples/numbers.expected");
 const METHODS: &str = "program methods\n\n  fn main\n    let f = 2.5\n    print(f.round())\n    print(f.floor())\n    print(f.ceil())\n    print(f.to_int())\n    print(16.0.sqrt())\n    print(f.is_nan())\n    print((-3).abs())\n    print(3.max(5))\n    print(1.5.min(0.5))\n    print(2.pow(10))\n    print(4.to_float())\n  end fn main\n\nend program methods\n";
 const METHODS_OUT: &str = "3.0\n2.0\n3.0\n2\n4.0\nfalse\n3\n5\n0.5\n1024\n4.0\n";
-const CONTROL: &str = include_str!("../../examples/control.mz");
-const CONTROL_OUT: &str = include_str!("../../examples/control.expected");
+const CONTROL: &str = include_str!("../embedded/examples/control.mz");
+const CONTROL_OUT: &str = include_str!("../embedded/examples/control.expected");
 const ELSE_WHEN: &str = "program grades\n\n  fn main\n    print(grade(95))\n    print(grade(75))\n    print(grade(40))\n  end fn main\n\n  fn grade(n: int): text\n    when n >= 90\n      return \"A\"\n    else when n >= 70\n      return \"B\"\n    else\n      return \"C\"\n    end\n  end fn grade\n\nend program grades\n";
 const ELSE_WHEN_OUT: &str = "A\nB\nC\n";
 const MATCH: &str = "program shapes\n\n  enum shape\n    circle\n    square\n    triangle\n  end\n\n  fn main\n    print(corners(square))\n    print(corners(shape.triangle))\n    let day = 7\n    match day\n      case 6 7\n        print(\"weekend\")\n      else\n        print(\"weekday\")\n    end\n  end fn main\n\n  fn corners(s: shape): int\n    match s\n      case circle\n        return 0\n      case square\n        return 4\n      case triangle\n        return 3\n    end\n  end fn corners\n\nend program shapes\n";
@@ -283,19 +285,19 @@ const LOOPS: &str = "program loops\n\n  fn main\n    var total = 0\n    for each
 const LOOPS_OUT: &str = "25\n111\n8\n";
 const VALUES: &str = "program values\n\n  enum light\n    red\n    amber\n    green\n  end\n\n  fn main\n    let l = amber\n    let action = match l\n      case red\n        \"stop\"\n      case amber\n        \"slow\"\n      case green\n        \"go\"\n    end\n    print(action)\n    print(sign(-3))\n  end fn main\n\n  fn sign(n: int): text\n    return when n < 0\n      \"negative\"\n    else when n is 0\n      \"zero\"\n    else\n      \"positive\"\n    end\n  end fn sign\n\nend program values\n";
 const VALUES_OUT: &str = "slow\nnegative\n";
-const ERRORS: &str = include_str!("../../examples/errors.mz");
-const ERRORS_OUT: &str = include_str!("../../examples/errors.expected");
+const ERRORS: &str = include_str!("../embedded/examples/errors.mz");
+const ERRORS_OUT: &str = include_str!("../embedded/examples/errors.expected");
 const MAIN_RESULT: &str = "program halves\n\n  fn main: result(none, text)\n    let a = try half(8)\n    print(\"half of 8 is {a}\")\n    let b = try half(a)\n    print(\"half of {a} is {b}\")\n  end fn main\n\n  fn half(n: int): result(int, text)\n    when n % 2 is 1\n      return error(\"{n} is odd\")\n    end\n    return n / 2\n  end fn half\n\nend program halves\n";
 const MAIN_RESULT_OUT: &str = "half of 8 is 4\nhalf of 4 is 2\n";
 const COLUMNS: &str = "program columns\n\n  enum level\n    low  say \"fine\"     rank 1\n    high say \"too much\" rank 2\n  end\n\n  fn main\n    let l = high\n    print(\"{l}: {l.say}, rank {l.rank}\")\n    match pick(3)\n      case ok v\n        print(v)\n      case error e\n        print(\"no: {e.say}\")\n    end\n  end fn main\n\n  fn pick(n: int): result(level, level)\n    when n > 2\n      return error(level.high)\n    end\n    return low\n  end fn pick\n\nend program columns\n";
 const COLUMNS_OUT: &str = "high: too much, rank 2\nno: too much\n";
-const COLLECTIONS: &str = include_str!("../../examples/collections.mz");
-const COLLECTIONS_OUT: &str = include_str!("../../examples/collections.expected");
+const COLLECTIONS: &str = include_str!("../embedded/examples/collections.mz");
+const COLLECTIONS_OUT: &str = include_str!("../embedded/examples/collections.expected");
 const LISTS: &str = "program lists\n\n  fn main\n    var xs: list(int) = []\n    for each n in range(0, to = 4)\n      xs.push(n * n)\n    end\n    print(xs)\n    print(xs[2] otherwise 0)\n    print(xs[7] otherwise -1)\n    xs[0] = 5\n    print(\"{xs.length()} {5 in xs} {xs is none}\")\n    for each x in xs\n      print(x)\n    end\n  end fn main\n\nend program lists\n";
 const LISTS_OUT: &str = "[0, 1, 4, 9]\n4\n-1\n4 true false\n5\n1\n4\n9\n";
 const MAPS: &str = "program maps\n\n  fn main\n    var stock: map(text, int) = [\"fig\": 3]\n    stock[\"pear\"] = 2\n    stock[\"fig\"] = 4\n    print(stock)\n    print(stock[\"kiwi\"] otherwise 0)\n    let tags: set(text) = [\"b\", \"a\", \"b\"]\n    print(tags)\n    for each k in stock.keys()\n      print(\"{k}: {stock[k] otherwise 0}\")\n    end\n  end fn main\n\nend program maps\n";
 const MAPS_OUT: &str = "[\"fig\": 4, \"pear\": 2]\n0\n[\"a\", \"b\"]\nfig: 4\npear: 2\n";
-const COMPONENT: &str = include_str!("../../primitives/badge.mz");
+const COMPONENT: &str = include_str!("../embedded/primitives/badge.mz");
 const SERVICE: &str = "service t\n  route r\n    get \"/r\"\n    respond 200\n  end\n  contract\n    example get \"/r\" status is 200\n  end\nend service t\n";
 
 const fn run(source: &'static str, output: &'static str) -> Example {
@@ -341,7 +343,7 @@ pub const FEATURES: &[Feature] = &[
         grammar: &[
             "component <name>\n  prop …\n  view\n    …\n  end\n  contract\n    …\n  end\nend component <name>",
         ],
-        teach: "A component is a UI unit: props, records and enums, a view, and a contract block that `mz contract` evaluates against the component's own declarations. A component checks, has an outline, IR and hash (`mz outline`, `mz ir`, `mz hash`), and does not lower to Rust. Its static view also evaluates to an element tree and serialises to escaped markup in the compiler's library (`render`, RFC-0017 Wave 0, tracker U1); there is no `mz` command for that and no browser or server target. A `{…}` in a view string holds a path or `int` arithmetic (`+ - * / %`, parentheses, `min`, `max`; RFC-0017 §6). Its full harness entry, with its grammar and codes, is a later slice; its codes are on the pending list.",
+        teach: "A component is a UI unit: props, records and enums, a view, and a contract block that `mz contract` evaluates against the component's own declarations. A component checks, has an outline, IR and hash (`mz outline`, `mz ir`, `mz hash`), and does not lower to Rust. Its static view also evaluates to an element tree and serialises to escaped markup in the compiler's library (`render`, RFC-0017 Wave 0, tracker U1); there is no `mz` command for that and no browser or server target. A `{…}` in a view string holds a path or `int` arithmetic (`+ - * / %`, parentheses, `min`, `max`; RFC-0017 §6). An attribute may be conditional: `role = \"none\" when decorative else \"separator\"`, with `else … when …` links, and absent when no guard holds and there is no plain `else` (RFC-0017 §6, tracker U10); `none` as a value omits it. Its full harness entry, with its grammar and codes, is a later slice; its codes are on the pending list.",
         types: "",
         codes: &[],
         examples: &[checked(COMPONENT)],
@@ -664,6 +666,21 @@ pub const FEATURES: &[Feature] = &[
         types: "The value has the field's type. The record is a `var` and is changed in place.",
         codes: &["MZ0960", "MZ0711", "MZ0708", "MZ0971", "MZ0970", "MZ0991"],
         examples: &[run(RECORDS, RECORDS_OUT)],
+    },
+    Feature {
+        name: "function values",
+        kind: Kind::Declaration,
+        depth: Depth::Full,
+        rfc: "RFC-0018 §1, §2, §3",
+        grammar: &[
+            "fn <name>(<param>: fn(<type>, …): <type>, …)",
+            "let <name>: fn(<type>, …): <type> = <fn name>",
+            "<name>(<arguments>)",
+        ],
+        teach: "A parameter or a `let` or `var` may have a function type, `fn(int): bool`, or `fn(text)` for a function that returns nothing. A `fn` of the program is a value by its bare name where a function type is expected: an argument to a parameter of that type, or the value of a `let` or `var` that declares it. A function value is called like any function, `check(x)`, with the arguments its type gives by position. It carries nothing: a value is the name of one `fn`, so it reads no local of the code around it (inline functions and captures are designed, not built). A function type is not a record field, a collection element, a payload or a return type (`MZ0977`), and a bare `fn` name anywhere else, or one whose signature does not fit the type expected, is `MZ0909`. A function value has no text form and no equality. Lowers to Rust's `fn(…) -> …` pointer.",
+        types: "`fn(T, …): R`: `T` and `R` any types a `fn` parameter and result have; no `R` for a function that returns nothing. Lowers to `fn(…) -> …`.",
+        codes: &["MZ0909", "MZ0977", "MZ0905", "MZ0306"],
+        examples: &[run(FN_VALUES, FN_VALUES_OUT)],
     },
     Feature {
         name: "result",
@@ -1183,7 +1200,7 @@ pub const CODES: &[Code] = &[
         "RFC-0013 §6.4, §16",
         NONE_EXACT,
         PROGRAM,
-        "a `fn` used as a value outside `map`, `filter` and the folds (exact fix `()` when it takes no parameters), a function argument that is not a named `fn` or whose signature does not fit (the say quotes both), or a lambda",
+        "a `fn` used as a value where no function type is expected (exact fix `()` when it takes no parameters), a function argument that is not a named `fn` or whose signature does not fit (the say quotes both), or a lambda",
         "program t\n  fn main\n    print(one)\n  end fn main\n  fn one: int\n    return 1\n  end fn one\nend program t\n",
     ),
     code(
@@ -1511,6 +1528,14 @@ pub const CODES: &[Code] = &[
         "program t\n  record span\n    field low: int\n    field high: int\n    contract\n      always low <= high\n    end\n  end\n  fn main\n    print(span(low = 3, high = 1))\n  end fn main\nend program t\n",
     ),
     code(
+        "MZ0977",
+        "RFC-0018 §1, §4",
+        NONE,
+        PROGRAM,
+        "a function type where it is not allowed yet (as a record's field, a collection's element, the payload of a result, or the return type of a `fn`; it is the type of a parameter or of a `let`), or a function value compared with `is` or an ordering operator",
+        "program t\n  fn make: fn(int): int\n    return 1\n  end fn make\n  fn main\n    print(1)\n  end fn main\nend program t\n",
+    ),
+    code(
         "MZ0980",
         "RFC-0013 §1, §16",
         NONE_EXACT,
@@ -1733,7 +1758,8 @@ fn type_teach(t: Ty) -> Option<(&'static [&'static str], &'static str, &'static 
         | Ty::Option(_)
         | Ty::Map(_)
         | Ty::Set(_)
-        | Ty::Record(_) => None,
+        | Ty::Record(_)
+        | Ty::Func(_) => None,
     }
 }
 

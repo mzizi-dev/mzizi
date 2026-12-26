@@ -8,7 +8,11 @@ version: 2
 updates:
   - package-ecosystem: github-actions
     directory: /
-    target-branch: staging
+    # Majors arrive only when someone chooses them (owner, 2026-11-12);
+    # ignore never blocks security updates.
+    ignore:
+      - dependency-name: "*"
+        update-types: ["version-update:semver-major"]
     schedule:
       interval: weekly
       day: monday

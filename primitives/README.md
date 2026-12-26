@@ -4,10 +4,16 @@ The foundational component set, written in Mzizi. Every file here parses clean u
 `mz check`, and every assertion in its `contract` block is evaluated by `mz contract`. Both
 are gated in CI, so these are verified source rather than aspirational examples.
 
-One undocumented thing to know while reading them: each root element carries a
-`portal = "https://mzizi.dev/components/<name>"` attribute that no RFC mentions. It is
-tracked in [`mzizi-dev/mzizi#5`](https://github.com/mzizi-dev/mzizi/issues/5) and is either
-owed an RFC-0001 §1.5 amendment or a deletion.
+One thing to know while reading them: each root element carries a
+`portal = "https://mzizi.dev/components/<name>"` attribute. It is an ordinary
+attribute: view attributes are open (RFC-0001 §1.5: any `name = value` line is
+accepted), and nothing in the compiler checks a `portal`'s value. By convention it
+is the component's documentation URL, with `<name>` the component's file name in
+kebab-case. Rendering a component writes it as `data-portal`, the name the benchmark
+task specs use too (`benchmarks/prompts/mzizi-guide.md`). Decided in
+[`mzizi-dev/mzizi#5`](https://github.com/mzizi-dev/mzizi/issues/5) as deliberately
+open surface: neither an RFC-0001 §1.5 amendment making it first-class
+with a checked URL rule nor a deletion was done.
 
 | Primitive     | Shape                    | Why it is here                                                                     |
 | ------------- | ------------------------ | ---------------------------------------------------------------------------------- |
@@ -83,7 +89,7 @@ capabilities (`use motion`), which _is_ a decision, and one worth reading.
 
 ```mz
 contract
-  every button_size height at_least 48
+  every button_size height at_least 45
   button_size.default height is 56
 end
 ```
@@ -91,11 +97,14 @@ end
 That first line is the rule the corpus's own doctrine calls non-negotiable, and which the
 TypeScript violated in five separate components — because there, the heights lived only
 inside Tailwind class strings where nothing could check them. Here the height is data on
-the variant, so one line holds the whole table to the floor.
+the variant, so one line holds the whole table to the Bundu touch floor of 45px (24px on
+desktop). The floor is the line's value; the design heights are pinned separately, so
+`button_size.sm height is 48` and `button_size.default height is 56` hold each size at its
+own height, above the floor.
 
 And since [RFC-0006](../design/RFC-0006-contracts.md) it is _run_: `mz contract
 ../primitives/button.mz` evaluates that line against the table and exits 1 if any variant
-falls below 48. Drop `sm` to 40 and `mz check` still reports zero errors while
+falls below 45. Drop `sm` to 40 and `mz check` still reports zero errors while
 `mz contract` reports the defect — which is precisely the shape CHARTER.md §6 calls a Phase
 0 defect.
 
