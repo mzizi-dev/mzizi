@@ -255,6 +255,10 @@ pub struct Command {
 
 const HELLO: &str = include_str!("../embedded/examples/hello.mz");
 const HELLO_OUT: &str = include_str!("../embedded/examples/hello.expected");
+const MODULE_GEOMETRY: &str = include_str!("../embedded/examples/modules/geometry.mz");
+const MODULE_MAIN: &str = include_str!("../embedded/examples/modules/main.mz");
+const MODULE_MAIN_OUT: &str = include_str!("../embedded/examples/modules/main.expected");
+const MODULE_EXAMPLES: &[Example] = &[checked(MODULE_GEOMETRY), run(MODULE_MAIN, MODULE_MAIN_OUT)];
 const FIB: &str = include_str!("../embedded/examples/fib.mz");
 const RECORDS: &str = include_str!("../embedded/examples/records.mz");
 const RECORDS_OUT: &str = include_str!("../embedded/examples/records.expected");
@@ -323,17 +327,75 @@ pub const FEATURES: &[Feature] = &[
         name: "program",
         kind: Kind::Declaration,
         depth: Depth::Full,
-        rfc: "RFC-0013 §1, §13, §18.6",
+        rfc: "RFC-0013 §1, §13, §18.6; RFC-0014 §1",
         grammar: &[
             "program <name>\n  fn main\n    …\n  end fn main\nend program <name>",
             "program <name>\n  enum <name>\n    …\n  end\n  fn main\n    …\n  end fn main\n  fn <name>(…): <type>\n    …\n  end fn <name>\nend program <name>",
         ],
-        teach: "A program is a file that runs. Its first line is `program <name>` and its last is `end program <name>`, with snake_case names; it holds `fn`s and `enum`s, and every statement lives inside a `fn`. Exactly one `fn main`, with no parameters, is the entry point; it returns nothing, or `result(none, E)` so it can use `try` (its own entry, `main returning a result`). A program's output is what it prints. One program per file. `mz run` checks it, lowers it to Rust and runs it; `mz build` writes the Rust package.",
+        teach: "A program is a file that runs. Its first line is `program <name>` and its last is `end program <name>`, with snake_case names; it holds `fn`s and `enum`s, and every statement lives inside a `fn`. Exactly one `fn main`, with no parameters, is the entry point; it returns nothing, or `result(none, E)` so it can use `try` (its own entry, `main returning a result`). A program's output is what it prints. One program per file. It may import flat sibling modules before declarations; save the two module examples as geometry.mz and main.mz in the same directory. `mz run` checks the program and its import closure, lowers it to Rust and runs it; `mz build` writes the Rust package.",
         types: "",
         codes: &[
             "MZ0901", "MZ0902", "MZ0204", "MZ0205", "MZ0207", "MZ0208", "MZ0310", "MZ0411",
         ],
-        examples: &[run(HELLO, HELLO_OUT)],
+        examples: &[
+            run(HELLO, HELLO_OUT),
+            checked(MODULE_GEOMETRY),
+            run(MODULE_MAIN, MODULE_MAIN_OUT),
+        ],
+    },
+    Feature {
+        name: "module",
+        kind: Kind::Declaration,
+        depth: Depth::Full,
+        rfc: "RFC-0014 §1",
+        grammar: &[
+            "module <name>\n  import <sibling>\n  public fn <name>(…): <type>\n    …\n  end fn <name>\nend module <name>",
+        ],
+        teach: "A module is a library file named <name>.mz. It has no fn main. Its imports are flat sibling files; only top-level declarations marked public are available to other files. Save the two examples as geometry.mz and main.mz together; check a module directly or run its importing program.",
+        types: "A module contributes its own declarations and their types, not a value; a module's nominal types keep their defining module identity.",
+        codes: &["MZ1001", "MZ1003", "MZ1007"],
+        examples: MODULE_EXAMPLES,
+    },
+    Feature {
+        name: "import",
+        kind: Kind::Statement,
+        depth: Depth::Full,
+        rfc: "RFC-0014 §1.2, §1.4, §8",
+        grammar: &["import <sibling>"],
+        teach: "Import a sibling <name>.mz before other declarations. Imports are flat, explicitly named, and cannot form a cycle; a program cannot be imported. A direct import makes public names available only as module.name. Save the examples as geometry.mz and main.mz together.",
+        types: "An import introduces a module namespace, not a local binding; the name must not collide with another import or local declaration.",
+        codes: &["MZ1002", "MZ1003", "MZ1006", "MZ1007", "MZ1008", "MZ1009"],
+        examples: MODULE_EXAMPLES,
+    },
+    Feature {
+        name: "public",
+        kind: Kind::Statement,
+        depth: Depth::Full,
+        rfc: "RFC-0014 §1.3",
+        grammar: &[
+            "public fn <name>(…): <type>",
+            "public record <name>",
+            "public enum <name>",
+        ],
+        teach: "Mark a top-level module declaration public to make it visible to a direct importer. Unmarked declarations are private, including multiply in geometry.mz. Programs and local bindings do not export declarations. Save the examples as geometry.mz and main.mz together.",
+        types: "Public declarations cannot expose private nominal types in their signatures.",
+        codes: &["MZ1004", "MZ1006"],
+        examples: MODULE_EXAMPLES,
+    },
+    Feature {
+        name: "qualified names",
+        kind: Kind::Lexical,
+        depth: Depth::Full,
+        rfc: "RFC-0014 §1.2, §1.3",
+        grammar: &[
+            "<module>.<member>",
+            "<module>.<record>(…)",
+            "<module>.<enum>.<variant>",
+        ],
+        teach: "Use module.name for a function, public nominal type or other public member of a directly imported module. Do not write a private, indirectly imported or unqualified module member. Save the two examples as geometry.mz and main.mz in one directory to see a qualified record and function call.",
+        types: "Qualified records and enums carry the nominal identity of the module where they are declared; arguments are checked against the actual imported signature.",
+        codes: &["MZ0707", "MZ0905", "MZ1004", "MZ1005", "MZ1008"],
+        examples: MODULE_EXAMPLES,
     },
     Feature {
         name: "component",
@@ -1548,7 +1610,7 @@ pub const CODES: &[Code] = &[
         rfc: "RFC-0013 §13.1, §16",
         severity: Severity::Error,
         tool: "mz run",
-        say: "the Rust lowered from a program did not compile: a bug in mz, not in the program. It names the program and quotes rustc's first message; exit 3",
+        say: "the Rust lowered from a program did not compile: a bug in mz, not in the program. For generated project files a source marker names the original .mz position; otherwise it names the entry. It quotes rustc's first message; exit 3",
         fixes: NONE,
         kinds: PROGRAM,
         trigger: None,

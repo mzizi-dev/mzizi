@@ -46,7 +46,12 @@ project check --agent emits ordered NDJSON. Generated project source markers
 map a real injected rustc error back to its original module. Captured Cargo
 diagnostics explicitly disable color so CI and terminal settings cannot
 obscure the rustc location. The public CLI adapter is prepared separately;
-full repair semantics, typed interop and compiler release remain gated.
+the language harness registers module, import, public and qualified names
+with the actual geometry/main example pair; lowering CI runs it and checks
+byte-identical generated packages. Directory check follows real project
+closures, reports each sibling diagnostic once in sorted source order, and
+retains one summary; project contract remains explicitly unsupported. Full repair semantics, typed interop and
+compiler release remain gated.
 P1/P4/P5 stay open.
 
 ### Fixed — a `match` in a service handler is one `MZ0410`, as in a view (#65)

@@ -580,6 +580,25 @@ fn walk(stmts: &[Stmt], out: &mut BTreeSet<&'static str>) {
     }
 }
 
+// The protocol already exposes two ordinary Example objects for a module pair.
+// Their declaration names identify the real files; no new JSON shape is invented.
+const MODULE_GEOMETRY: &str = include_str!("../embedded/examples/modules/geometry.mz");
+const MODULE_MAIN: &str = include_str!("../embedded/examples/modules/main.mz");
+
+fn module_example_file(source: &str) -> Option<&'static str> {
+    if source == MODULE_MAIN {
+        Some("main.mz")
+    } else if source == MODULE_GEOMETRY {
+        Some("geometry.mz")
+    } else {
+        None
+    }
+}
+
+fn module_example_dir() -> PathBuf {
+    PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../examples/modules")
+}
+
 /// Every example source, once, with its expected output if any.
 fn examples() -> BTreeMap<&'static str, Option<&'static str>> {
     let mut out = BTreeMap::new();
@@ -598,6 +617,38 @@ fn examples() -> BTreeMap<&'static str, Option<&'static str>> {
 fn every_example_checks_clean_and_uses_only_registered_constructs() {
     let mut used = BTreeSet::new();
     for source in examples().keys() {
+        if let Some(file) = module_example_file(source) {
+            let root = module_example_dir();
+            assert_eq!(std::fs::read_to_string(root.join(file)).unwrap(), *source);
+            let inspection = mzizi_lang_compiler::project::inspect_path(&root.join(file)).unwrap();
+            assert!(
+                inspection.is_clean() && inspection.issues.is_empty(),
+                "{:?}",
+                inspection.issues
+            );
+            for parsed in &inspection.parsed.files {
+                use mzizi_lang_compiler::project::FileKind;
+                used.insert(if parsed.kind == FileKind::Module {
+                    "module"
+                } else {
+                    "program"
+                });
+                if !parsed.syntax.imports.is_empty() {
+                    used.insert("import");
+                }
+                if !parsed.syntax.exports.is_empty() {
+                    used.insert("public");
+                }
+                if !parsed.syntax.references.is_empty() {
+                    used.insert("qualified names");
+                }
+                for f in &parsed.body.as_ref().expect("checked module body").fns {
+                    used.insert("fn");
+                    walk(&f.body, &mut used);
+                }
+            }
+            continue;
+        }
         let report = check(source, "example.mz");
         assert!(
             report.diagnostics.is_empty(),
@@ -623,6 +674,10 @@ fn every_example_checks_clean_and_uses_only_registered_constructs() {
         assert!(used.contains(op.text()), "no example uses `{}`", op.text());
     }
     for name in [
+        "module",
+        "import",
+        "public",
+        "qualified names",
         "let",
         "var",
         "assignment",
@@ -702,7 +757,14 @@ fn program_examples_print_their_expected_output() {
     std::fs::create_dir_all(&dir).unwrap();
     for (i, (source, output)) in examples().into_iter().enumerate() {
         let Some(output) = output else { continue };
-        let path = dir.join(format!("example_{i}.mz"));
+        let path = if let Some(file) = module_example_file(source) {
+            let project = dir.join("modules");
+            std::fs::create_dir_all(&project).unwrap();
+            std::fs::write(project.join("geometry.mz"), MODULE_GEOMETRY).unwrap();
+            project.join(file)
+        } else {
+            dir.join(format!("example_{i}.mz"))
+        };
         std::fs::write(&path, source).unwrap();
         let out = Command::new(env!("CARGO_BIN_EXE_mz-driver"))
             .args(["run", path.to_str().unwrap()])
@@ -1071,7 +1133,23 @@ fn every_literal_names_its_own_types_entry() {
     // entry that exists: a literal mapped to another type's entry fails here.
     let mut seen = BTreeSet::new();
     for source in examples().keys() {
-        if let (Some(Program::Program(p)), _) = parse_program(source, "example.mz") {
+        let bodies = if let Some(file) = module_example_file(source) {
+            let inspection =
+                mzizi_lang_compiler::project::inspect_path(&module_example_dir().join(file))
+                    .unwrap();
+            assert!(inspection.is_clean());
+            inspection
+                .parsed
+                .files
+                .into_iter()
+                .map(|f| f.body.expect("checked project body"))
+                .collect()
+        } else if let (Some(Program::Program(p)), _) = parse_program(source, "example.mz") {
+            vec![p]
+        } else {
+            Vec::new()
+        };
+        for p in bodies {
             // A record's method is the program's own: no entry is named for it, and the
             // checker's `MZ0708` is what an unknown method reads as, so it is not compared.
             let record_methods: Vec<&str> = p
