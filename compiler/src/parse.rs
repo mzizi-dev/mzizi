@@ -43,6 +43,132 @@ pub fn parse(src: &str, file: &str) -> (Option<Component>, Vec<Diagnostic>) {
     }
 }
 
+/// The kind of an exported top-level declaration, RFC-0014 §1.3.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ExportKind {
+    /// Function signature.
+    Function,
+    /// Named record.
+    Record,
+    /// Named enum.
+    Enum,
+}
+
+/// A public declaration, whose name and span refer to the real parsed file.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Export {
+    /// Declaration kind.
+    pub kind: ExportKind,
+    /// Declaration name.
+    pub name: String,
+    /// Span of the declaration name.
+    pub span: Span,
+}
+
+/// A project-specific syntax failure, mapped to registered diagnostics when
+/// the project front end is connected to the CLI.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ProjectSyntaxErrorKind {
+    /// Import was not in the flat header or was malformed.
+    Import,
+    /// Public modifier was not on a module's exportable declaration.
+    Public,
+    /// A module declared an entry point.
+    ModuleMain,
+}
+
+/// A project syntax failure with original source coordinates.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ProjectSyntaxError {
+    /// Category.
+    pub kind: ProjectSyntaxErrorKind,
+    /// Exact source span.
+    pub span: Span,
+}
+
+/// Syntactic use of an imported module member. This records the namespace
+/// explicitly instead of interpreting the module as a value receiver.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum QualifiedUse {
+    /// A type annotation.
+    Type,
+    /// A call by position.
+    Call,
+    /// A named-field record constructor.
+    Record,
+    /// A variant of a qualified enum.
+    Variant,
+    /// A qualified value, such as a function value.
+    Value,
+}
+
+/// Source-preserving reference to a member of a module namespace.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct QualifiedReference {
+    /// Direct import name.
+    pub module: String,
+    /// Member name, excluding an enum variant's following selector.
+    pub name: String,
+    /// Use kind, checked later against the resolved declaration.
+    pub usage: QualifiedUse,
+    /// Whole module/member span at the use site.
+    pub span: Span,
+}
+
+/// Project metadata collected by the parser, not inferred from source text
+/// after parsing. Only direct exports appear; private declarations remain
+/// in the ordinary typed body tree.
+#[derive(Debug, Default)]
+pub struct ProjectSyntax {
+    /// Header imports, in source order.
+    pub imports: Vec<crate::project::Import>,
+    /// Public declaration names, kinds and spans.
+    pub exports: Vec<Export>,
+    /// Qualified references with their source spans.
+    pub references: Vec<QualifiedReference>,
+    /// Project-specific syntax failures.
+    pub errors: Vec<ProjectSyntaxError>,
+}
+
+/// Parsed body and project syntax from one loaded file.
+#[derive(Debug)]
+pub struct ParsedProjectFile {
+    /// Original file identity.
+    pub file: String,
+    /// Program or module, as established by the loader.
+    pub kind: crate::project::FileKind,
+    /// Parsed body. A module has no synthetic main function.
+    pub body: Option<crate::program::Program>,
+    /// Imports, exports and project-specific syntax failures.
+    pub syntax: ProjectSyntax,
+    /// The ordinary parser and lexer diagnostics in original coordinates.
+    pub diagnostics: Vec<Diagnostic>,
+}
+
+/// Parse a loaded project file using the program grammar, with contextual
+/// module/import/public support. Cross-file type resolution and checking
+/// are later Wave 1 steps; this API does not change the one-file commands.
+pub fn parse_project_file(file: &crate::project::SourceFile) -> ParsedProjectFile {
+    parse_project_file_with_members(file, &std::collections::BTreeMap::new())
+}
+
+/// Second parser pass with the actual declarations of every direct import.
+pub(crate) fn parse_project_file_with_members(
+    file: &crate::project::SourceFile,
+    members: &std::collections::BTreeMap<String, ExportKind>,
+) -> ParsedProjectFile {
+    let (tokens, mut diagnostics) = crate::lex::lex_project_file(&file.source, &file.file);
+    let mut syntax = ProjectSyntax::default();
+    let body = program::parse_project(tokens, &mut diagnostics, file, members, &mut syntax);
+    ParsedProjectFile {
+        file: file.file.clone(),
+        kind: file.kind,
+        body,
+        syntax,
+        diagnostics,
+    }
+}
+
 /// Parse a source file holding any kind of top-level declaration.
 pub fn parse_program(src: &str, file: &str) -> (Option<Program>, Vec<Diagnostic>) {
     let (tokens, mut diags) = lex(src, file);

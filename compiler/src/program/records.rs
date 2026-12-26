@@ -90,14 +90,16 @@ fn decl<'a>(records: &'a [RecordDecl], name: &str) -> Option<&'a RecordDecl> {
 /// the order the program's records are declared.
 pub fn check_records(
     records: &[RecordDecl],
+    local_count: usize,
     enums: &[EnumDecl],
     fns: &BTreeMap<&str, &FnDecl>,
+    imports: &[String],
     file: &str,
     src: &str,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
-    for r in records {
+    for r in &records[..local_count] {
         if let Some(why) = reserved_name(&r.name) {
             diags.push(Diagnostic::error(
                 "MZ0921",
@@ -200,7 +202,7 @@ pub fn check_records(
             method_names.push(&m.name);
         }
     }
-    for r in records {
+    for r in &records[..local_count] {
         if holds_itself(records, &r.name) {
             diags.push(Diagnostic::error(
                 "MZ0919",
@@ -213,14 +215,14 @@ pub fn check_records(
             ));
         }
     }
-    for r in records {
+    for r in &records[..local_count] {
         for m in &r.methods {
-            let mut cx = FnCheck::new(m, fns, enums, records, file, src);
+            let mut cx = FnCheck::new(m, fns, enums, records, imports, file, src);
             cx.receiver = Some(intern(&r.name));
             cx.run();
             diags.append(&mut cx.diags);
         }
-        diags.extend(check_invariants(r, fns, enums, records, file, src));
+        diags.extend(check_invariants(r, fns, enums, records, imports, file, src));
     }
     diags
 }
@@ -266,6 +268,7 @@ fn check_invariants(
     fns: &BTreeMap<&str, &FnDecl>,
     enums: &[EnumDecl],
     records: &[RecordDecl],
+    imports: &[String],
     file: &str,
     src: &str,
 ) -> Vec<Diagnostic> {
@@ -289,7 +292,7 @@ fn check_invariants(
         end_span: r.name_span,
         skipped: false,
     };
-    let mut cx = FnCheck::new(&shape, fns, enums, records, file, src);
+    let mut cx = FnCheck::new(&shape, fns, enums, records, imports, file, src);
     cx.in_always = true;
     for p in &shape.params {
         cx.bind(&p.name, Kind::Param, p.ty.ty, None);

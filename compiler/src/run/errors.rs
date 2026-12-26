@@ -86,7 +86,8 @@ impl Lower<'_> {
             }
             let _ = writeln!(
                 out,
-                "    fn {}(&self) -> {ty} {{\n        match *self {{",
+                "    {}fn {}(&self) -> {ty} {{\n        match *self {{",
+                self.visibility(&e.name),
                 ident(col)
             );
             for v in &e.variants {

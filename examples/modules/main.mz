@@ -1,0 +1,7 @@
+program main
+  import geometry
+  fn main
+    let size: geometry.rectangle = geometry.rectangle(width = 6, height = 7)
+    print(geometry.area(size))
+  end fn main
+end program main

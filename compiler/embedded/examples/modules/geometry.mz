@@ -1,0 +1,12 @@
+module geometry
+  public record rectangle
+    field width: int
+    field height: int
+  end
+  public fn area(size: rectangle): int
+    return multiply(size.width, size.height)
+  end fn area
+  fn multiply(a: int, b: int): int
+    return a * b
+  end fn multiply
+end module geometry

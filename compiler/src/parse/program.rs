@@ -53,11 +53,64 @@ pub(super) fn parse(
     lex_diags: &mut Vec<Diagnostic>,
     file: &str,
 ) -> Option<Program> {
+    parse_inner(
+        tokens,
+        lex_diags,
+        file,
+        None,
+        &[],
+        &std::collections::BTreeMap::new(),
+    )
+}
+
+pub(super) fn parse_project(
+    tokens: Vec<Token>,
+    lex_diags: &mut Vec<Diagnostic>,
+    source: &crate::project::SourceFile,
+    members: &std::collections::BTreeMap<String, super::ExportKind>,
+    syntax: &mut super::ProjectSyntax,
+) -> Option<Program> {
+    parse_inner(
+        tokens,
+        lex_diags,
+        &source.file,
+        Some((source.kind, syntax)),
+        &source.imports,
+        members,
+    )
+}
+
+fn parse_inner(
+    tokens: Vec<Token>,
+    lex_diags: &mut Vec<Diagnostic>,
+    file: &str,
+    mut project: Option<(crate::project::FileKind, &mut super::ProjectSyntax)>,
+    imports: &[crate::project::Import],
+    members: &std::collections::BTreeMap<String, super::ExportKind>,
+) -> Option<Program> {
+    // The ordinary forward declaration scans need to see a contextual public
+    // declaration exactly like its private counterpart. Only the scan copy
+    // omits the prefix; the parser reads the original tokens and spans.
+    let scan_tokens = project.as_ref().map(|_| {
+        tokens
+            .iter()
+            .enumerate()
+            .filter(|(i, t)| {
+                !((*i == 0 || matches!(tokens[*i - 1].kind, Tok::Newline))
+                    && word(&t.kind) == Some("public")
+                    && tokens.get(*i + 1).is_some_and(|next| {
+                        matches!(word(&next.kind), Some("fn" | "enum" | "record"))
+                    }))
+            })
+            .map(|(_, t)| t.clone())
+            .collect::<Vec<_>>()
+    });
+    let scan = scan_tokens.as_deref().unwrap_or(&tokens);
     // A keyword written as a function's name (`fn nothing`) is reported once, at the `fn`;
     // its calls, which may come first, are read as an error value and say nothing more.
-    let mut keyword_fns: Vec<String> = (0..tokens.len().saturating_sub(1))
-        .filter(|&i| i == 0 || matches!(tokens[i - 1].kind, Tok::Newline))
-        .filter_map(|i| match (&tokens[i].kind, &tokens[i + 1].kind) {
+    let mut keyword_fns: Vec<String> = (0..scan.len().saturating_sub(1))
+        .filter(|&i| i == 0 || matches!(scan[i - 1].kind, Tok::Newline))
+        .filter_map(|i| match (&scan[i].kind, &scan[i + 1].kind) {
             (Tok::Keyword("fn"), Tok::Keyword(k)) => Some(k.to_string()),
             _ => None,
         })
@@ -67,9 +120,9 @@ pub(super) fn parse(
     // Every `fn` and `enum` name, read ahead: a type may name an enum declared later, and
     // `e.v` is a variant only when `e` is an enum.
     let declared = |kw: &str| -> Vec<String> {
-        let mut names: Vec<String> = (0..tokens.len().saturating_sub(1))
-            .filter(|&i| i == 0 || matches!(tokens[i - 1].kind, Tok::Newline))
-            .filter_map(|i| match (&tokens[i].kind, &tokens[i + 1].kind) {
+        let mut names: Vec<String> = (0..scan.len().saturating_sub(1))
+            .filter(|&i| i == 0 || matches!(scan[i - 1].kind, Tok::Newline))
+            .filter_map(|i| match (&scan[i].kind, &scan[i + 1].kind) {
                 (Tok::Keyword(k), Tok::Ident(n)) if *k == kw => Some(n.clone()),
                 _ => None,
             })
@@ -80,7 +133,7 @@ pub(super) fn parse(
     };
     let fn_names: Rc<[String]> = declared("fn").into();
     let enum_names: Rc<[String]> = declared("enum").into();
-    let record_names: Rc<[String]> = records::declared_records(&tokens).into();
+    let record_names: Rc<[String]> = records::declared_records(scan).into();
     // Characters the lexer dropped (`MZ0104`) or respelt (`MZ0105`), so a line read
     // without them can tell.
     let dropped: Vec<Span> = lex_diags
@@ -89,6 +142,23 @@ pub(super) fn parse(
         .map(|d| d.span)
         .collect();
     let mut p = P {
+        project_mode: project.is_some(),
+        imports: imports
+            .iter()
+            .map(|i| i.name.clone())
+            .collect::<Vec<_>>()
+            .into(),
+        members: Rc::new(members.clone()),
+        references: Vec::new(),
+        project_errors: Vec::new(),
+        file_word: if project
+            .as_ref()
+            .is_some_and(|(kind, _)| *kind == crate::project::FileKind::Module)
+        {
+            "module"
+        } else {
+            "program"
+        },
         dropped,
         fn_names,
         enum_names,
@@ -98,7 +168,7 @@ pub(super) fn parse(
         pending_skip: false,
         keyword_names: keyword_fns.clone(),
         keyword_fns: keyword_fns.len(),
-        known: std::rc::Rc::new(Known::scan(&tokens)),
+        known: std::rc::Rc::new(Known::scan(scan)),
         ret: None,
         toks: tokens,
         pos: 0,
@@ -112,7 +182,15 @@ pub(super) fn parse(
         nest: 0,
         too_deep: false,
     };
-    let program = p.program();
+    let program = p.program(
+        project
+            .as_mut()
+            .map(|(kind, syntax)| (*kind, &mut **syntax)),
+    );
+    if let Some((_, syntax)) = project {
+        syntax.references = std::mem::take(&mut p.references);
+        syntax.errors.append(&mut p.project_errors);
+    }
     // The minimum read under a unary `-` (§3.1) is no error, so its `MZ0103` goes, wherever
     // the literal was lexed: the program's own lexer, or an interpolation's.
     let folded = std::mem::take(&mut p.folded);
@@ -171,6 +249,12 @@ enum Stop {
 }
 
 struct P {
+    project_mode: bool,
+    imports: Rc<[String]>,
+    members: Rc<std::collections::BTreeMap<String, super::ExportKind>>,
+    references: Vec<super::QualifiedReference>,
+    project_errors: Vec<super::ProjectSyntaxError>,
+    file_word: &'static str,
     toks: Vec<Token>,
     pos: usize,
     file: String,
@@ -405,7 +489,21 @@ impl P {
 
     // ---------------------------------------------------------------- program and fns
 
-    fn program(&mut self) -> Option<Program> {
+    fn program(
+        &mut self,
+        mut project: Option<(crate::project::FileKind, &mut super::ProjectSyntax)>,
+    ) -> Option<Program> {
+        use super::{Export, ExportKind, ProjectSyntaxError, ProjectSyntaxErrorKind};
+        use crate::project::FileKind;
+        let kind = if project
+            .as_ref()
+            .is_some_and(|(kind, _)| *kind == FileKind::Module)
+        {
+            "module"
+        } else {
+            "program"
+        };
+        let mut header = true;
         self.skip_newlines();
         let mut docs = Vec::new();
         while let Tok::Doc(text) = self.peek().clone() {
@@ -413,7 +511,7 @@ impl P {
             self.bump();
             self.skip_newlines();
         }
-        let program_at = self.bump().span; // `program`
+        let program_at = self.bump().span; // project file kind
         let (name, name_span) = match self.peek().clone() {
             Tok::Ident(n) => {
                 let s = self.span();
@@ -425,7 +523,7 @@ impl P {
                     "MZ0901",
                     program_at,
                     format!(
-                        "`program` needs a snake_case name, e.g. `program hello`, found {}",
+                        "`{kind}` needs a snake_case name, e.g. `{kind} hello`, found {}",
                         describe(&other)
                     ),
                 );
@@ -438,7 +536,7 @@ impl P {
                 "MZ0310",
                 at,
                 format!(
-                    "{} is left over after `program {name}` — one declaration per line",
+                    "{} is left over after `{kind} {name}` — one declaration per line",
                     describe(self.peek())
                 ),
             );
@@ -460,19 +558,105 @@ impl P {
             let at = self.span();
             let tok = self.peek().clone();
             let is_stray = !matches!(tok, Tok::Eof | Tok::Doc(_))
-                && !matches!(word(&tok), Some(w) if is_program_item(w, self.peek_at(1)));
+                && !matches!(word(&tok), Some(w) if is_program_item(w, self.peek_at(1)) || (project.is_some() && matches!(w, "public" | "import")));
             if !is_stray && let Some((from, last)) = stray.take() {
                 self.stray_lines(from, last);
             }
+            if let Some((file_kind, syntax)) = project.as_mut() {
+                if word(&tok) == Some("import") {
+                    self.bump();
+                    let span = self.span();
+                    if let Tok::Ident(name) = self.peek().clone() {
+                        self.bump();
+                        if header && self.at_line_end() {
+                            syntax.imports.push(crate::project::Import { name, span });
+                        } else {
+                            syntax.errors.push(ProjectSyntaxError {
+                                kind: ProjectSyntaxErrorKind::Import,
+                                span,
+                            });
+                        }
+                    } else {
+                        syntax.errors.push(ProjectSyntaxError {
+                            kind: ProjectSyntaxErrorKind::Import,
+                            span: at,
+                        });
+                    }
+                    self.recover_line();
+                    continue;
+                }
+                if !matches!(tok, Tok::Doc(_) | Tok::Eof) {
+                    header = false;
+                }
+                if word(&tok) == Some("public") {
+                    self.bump();
+                    let exportable = *file_kind == FileKind::Module;
+                    if !exportable {
+                        syntax.errors.push(ProjectSyntaxError {
+                            kind: ProjectSyntaxErrorKind::Public,
+                            span: at,
+                        });
+                    }
+                    let export = match word(self.peek()) {
+                        Some("fn") => self.function(false).map(|f| {
+                            if f.name == "main" && exportable {
+                                syntax.errors.push(ProjectSyntaxError {
+                                    kind: ProjectSyntaxErrorKind::ModuleMain,
+                                    span: f.name_span,
+                                });
+                            }
+                            let export = Export {
+                                kind: ExportKind::Function,
+                                name: f.name.clone(),
+                                span: f.name_span,
+                            };
+                            program.fns.push(f);
+                            export
+                        }),
+                        Some("record") => self.record_decl().map(|r| {
+                            let export = Export {
+                                kind: ExportKind::Record,
+                                name: r.name.clone(),
+                                span: r.name_span,
+                            };
+                            program.records.push(r);
+                            export
+                        }),
+                        Some("enum") => self.enum_decl().map(|e| {
+                            let export = Export {
+                                kind: ExportKind::Enum,
+                                name: e.name.clone(),
+                                span: e.name_span,
+                            };
+                            program.enums.push(e);
+                            export
+                        }),
+                        _ => {
+                            if exportable {
+                                syntax.errors.push(ProjectSyntaxError {
+                                    kind: ProjectSyntaxErrorKind::Public,
+                                    span: at,
+                                });
+                            }
+                            self.recover_line();
+                            None
+                        }
+                    };
+                    if let Some(export) = export.filter(|_| exportable) {
+                        syntax.exports.push(export);
+                    }
+                    continue;
+                }
+            }
             match &tok {
                 Tok::Eof => {
-                    let closer = format!("end program {name}");
+                    let closer = format!("end {kind} {name}");
                     let eol = if at.start_col > 1 { "\n" } else { "" };
                     self.err_fix(
                         "MZ0204",
                         at,
                         format!(
-                            "`program {name}` opened on line {} is never closed — add `{closer}`",
+                            "`{kind} {name}` opened on line {} is never closed — add `{closer}`",
                             name_span.start_line
                         ),
                         Span::single(at.start_line, at.start_col, 0),
@@ -486,12 +670,20 @@ impl P {
                     self.recover_line();
                 }
                 Tok::Keyword("end") => {
-                    if self.program_end(&name, name_span) {
+                    if self.program_end(kind, &name, name_span) {
                         break;
                     }
                 }
                 Tok::Keyword("fn") => {
                     if let Some(f) = self.function(false) {
+                        if f.name == "main"
+                            && let Some((FileKind::Module, syntax)) = project.as_mut()
+                        {
+                            syntax.errors.push(ProjectSyntaxError {
+                                kind: ProjectSyntaxErrorKind::ModuleMain,
+                                span: f.name_span,
+                            });
+                        }
                         program.fns.push(f);
                     }
                 }
@@ -588,12 +780,24 @@ impl P {
     }
 
     /// An `end` at program level. Returns true when it closed the program.
-    fn program_end(&mut self, name: &str, name_span: Span) -> bool {
+    fn program_end(&mut self, kind: &str, name: &str, name_span: Span) -> bool {
         let end_at = self.bump().span;
-        let canonical = format!("end program {name}");
+        let canonical = format!("end {kind} {name}");
         let echoed = word(self.peek()).map(str::to_string);
-        if echoed.as_deref() == Some("program") {
-            self.bump();
+        if echoed.as_deref() == Some(kind)
+            || (kind == "module" && echoed.as_deref() == Some("program"))
+        {
+            let kind_at = self.bump().span;
+            if echoed.as_deref() != Some(kind) {
+                self.err_fix(
+                    "MZ0208",
+                    kind_at,
+                    format!("a module closes with `{canonical}`"),
+                    kind_at,
+                    kind,
+                    Confidence::Exact,
+                );
+            }
             match self.peek().clone() {
                 Tok::Ident(n) if n == name => {
                     self.bump();
@@ -605,7 +809,7 @@ impl P {
                         "MZ0207",
                         s,
                         format!(
-                            "`end program {n}` does not match `program {name}` opened on line {}",
+                            "`end {kind} {n}` does not match `{kind} {name}` opened on line {}",
                             name_span.start_line
                         ),
                         s,
@@ -654,7 +858,7 @@ impl P {
             self.err(
                 "MZ0901",
                 at,
-                format!("nothing follows `{canonical}` — a file holds one program"),
+                format!("nothing follows `{canonical}` — a file holds one {kind}"),
             );
             let from = at.start_line;
             while !matches!(self.peek(), Tok::Eof) {
@@ -807,7 +1011,10 @@ impl P {
         let first = self.span().start_line;
         self.recover_line();
         while !matches!(self.peek(), Tok::Eof) {
-            if self.is_word("end") && matches!(word(self.peek_at(1)), Some("fn" | "program")) {
+            if self.is_word("end")
+                && (matches!(word(self.peek_at(1)), Some("fn"))
+                    || word(self.peek_at(1)) == Some(self.file_word))
+            {
                 if word(self.peek_at(1)) == Some("fn") {
                     self.recover_line();
                 }
@@ -1063,6 +1270,37 @@ impl P {
             };
         };
         self.bump();
+        if self.project_mode && matches!(self.peek(), Tok::Dot) {
+            use super::{ExportKind, QualifiedReference, QualifiedUse};
+            self.bump();
+            let member_at = self.span();
+            let Tok::Ident(member) = self.peek().clone() else {
+                self.err(
+                    "MZ0306",
+                    member_at,
+                    "a qualified type needs a member after the dot",
+                );
+                return TypeRef {
+                    ty: Ty::Error,
+                    span: join(at, self.prev()),
+                };
+            };
+            self.bump();
+            let span = join(at, member_at);
+            let qualified = format!("{name}.{member}");
+            let ty = match self.members.get(&qualified) {
+                Some(ExportKind::Record) => Ty::Record(intern(&qualified)),
+                Some(ExportKind::Enum) => Ty::Enum(intern(&qualified)),
+                _ => Ty::Error,
+            };
+            self.references.push(QualifiedReference {
+                module: name,
+                name: member,
+                usage: QualifiedUse::Type,
+                span,
+            });
+            return self.list_suffix(TypeRef { ty, span });
+        }
         if name == "result" && matches!(self.peek(), Tok::LParen) {
             return self.result_type(at);
         }
@@ -1259,7 +1497,7 @@ impl P {
                 Tok::Keyword("end") => {
                     let next = word(self.peek_at(1)).map(str::to_string);
                     match next.as_deref() {
-                        Some("program") => return (out, Stop::Abrupt(at)),
+                        Some(w) if w == self.file_word => return (out, Stop::Abrupt(at)),
                         Some("fn") if in_when => return (out, Stop::EndFn(at)),
                         _ => {
                             let closer = self.block_end(in_when, fn_name);
@@ -1367,11 +1605,49 @@ impl P {
         closer
     }
 
+    // Contextual imports are header-only, and contextual public prefixes
+    // are declaration-only. The project-specific typed issue preserves the
+    // true location until the diagnostic family is approved.
+    fn misplaced_import(&self) -> bool {
+        self.project_mode
+            && self.is_word("import")
+            && !matches!(self.peek_at(1), Tok::LParen | Tok::Equals | Tok::Dot)
+    }
+
+    fn project_error(&mut self, kind: super::ProjectSyntaxErrorKind, span: Span) {
+        self.project_errors
+            .push(super::ProjectSyntaxError { kind, span });
+    }
+
     /// One statement line (and, for `when`, its block).
     fn statement(&mut self, fn_name: &str) -> Option<Stmt> {
         let at = self.span();
         let tok = self.peek().clone();
         let w = word(&tok).map(str::to_string);
+        if self.misplaced_import() {
+            self.project_error(super::ProjectSyntaxErrorKind::Import, at);
+            self.recover_line();
+            return None;
+        }
+        if self.project_mode
+            && self.is_word("public")
+            && matches!(
+                word(self.peek_at(1)),
+                Some("let" | "var" | "fn" | "record" | "enum" | "contract" | "field")
+            )
+        {
+            self.project_error(super::ProjectSyntaxErrorKind::Public, at);
+            self.bump();
+            if matches!(
+                word(self.peek()),
+                Some("fn" | "record" | "enum" | "contract")
+            ) {
+                self.skip_block();
+            } else {
+                self.recover_line();
+            }
+            return None;
+        }
         // `match(1)` where `fn match` was declared (and reported): a call, read as a value,
         // not the block the keyword would open. The words every statement starts with keep
         // their meaning.
@@ -2462,6 +2738,73 @@ impl P {
 
     fn name_or_call(&mut self, name: String, at: Span) -> Expr {
         self.bump();
+        if self.project_mode
+            && self.imports.contains(&name)
+            && matches!(self.peek(), Tok::Dot)
+            && let Tok::Ident(member) = self.peek_at(1).clone()
+        {
+            use super::{ExportKind, QualifiedReference, QualifiedUse};
+            self.bump();
+            let member_at = self.bump().span;
+            let name_span = join(at, member_at);
+            let qualified = format!("{name}.{member}");
+            let kind = self.members.get(&qualified).copied();
+            let usage = if matches!(self.peek(), Tok::LParen) {
+                if kind == Some(ExportKind::Record) {
+                    QualifiedUse::Record
+                } else {
+                    QualifiedUse::Call
+                }
+            } else if kind == Some(ExportKind::Enum)
+                && matches!(self.peek(), Tok::Dot)
+                && matches!(self.peek_at(1), Tok::Ident(_))
+            {
+                QualifiedUse::Variant
+            } else {
+                QualifiedUse::Value
+            };
+            self.references.push(QualifiedReference {
+                module: name,
+                name: member,
+                usage,
+                span: name_span,
+            });
+            return match usage {
+                QualifiedUse::Record => self.record_literal(qualified, name_span),
+                QualifiedUse::Call => {
+                    let (args, close) = self.args();
+                    Expr {
+                        kind: ExprKind::Call {
+                            name: qualified,
+                            name_span,
+                            args,
+                            labelled: false,
+                        },
+                        span: join(at, close),
+                    }
+                }
+                QualifiedUse::Variant => {
+                    self.bump();
+                    let variant_at = self.span();
+                    let variant = self.bump();
+                    let Tok::Ident(v) = variant.kind else {
+                        unreachable!("checked lookahead")
+                    };
+                    Expr {
+                        kind: ExprKind::Variant {
+                            enum_name: qualified,
+                            name: v,
+                            name_span: variant_at,
+                        },
+                        span: join(at, variant_at),
+                    }
+                }
+                _ => Expr {
+                    kind: ExprKind::Name(qualified),
+                    span: name_span,
+                },
+            };
+        }
         // `connection_state.offline`: a variant named with its enum (RFC-0013 §3.1).
         if matches!(self.peek(), Tok::Dot)
             && self.enum_names.contains(&name)
@@ -2863,6 +3206,12 @@ impl P {
             }
         }
         let mut sub = P {
+            project_mode: self.project_mode,
+            imports: Rc::clone(&self.imports),
+            members: Rc::clone(&self.members),
+            references: Vec::new(),
+            project_errors: Vec::new(),
+            file_word: self.file_word,
             toks,
             pos: 0,
             file: self.file.clone(),
@@ -2906,6 +3255,8 @@ impl P {
         }
         self.skipped.append(&mut sub.skipped);
         self.diags.append(&mut sub.diags);
+        self.references.append(&mut sub.references);
+        self.project_errors.append(&mut sub.project_errors);
         self.suppress.append(&mut sub.suppress);
         self.folded.append(&mut sub.folded);
         if failed {
