@@ -892,7 +892,7 @@ fn path_inspection_is_deterministic_and_names_real_sibling_diagnostics() {
     let missing = inspect_path(&d.path("entry.mz")).unwrap();
     assert!(!missing.body_checked && !missing.is_clean());
     assert!(matches!(missing.issues[0], ProjectIssue::Loader(_)));
-    assert!(missing.issues[0].code().is_none());
+    assert_eq!(missing.issues[0].code(), Some("MZ1002"));
 }
 
 #[test]
@@ -952,11 +952,9 @@ fn real_driver_checks_builds_and_runs_an_imported_module_from_path() {
     assert_eq!(nonexec.status.code(), Some(3));
     assert!(String::from_utf8_lossy(&nonexec.stderr).contains("not an executable program"));
     let agent = call(&["check", "--agent"], "entry.mz");
-    assert_eq!(agent.status.code(), Some(2));
-    assert!(agent.stdout.is_empty());
-    assert!(
-        String::from_utf8_lossy(&agent.stderr).contains("registered Tier 2 diagnostic protocol")
-    );
+    assert!(agent.status.success());
+    assert!(String::from_utf8_lossy(&agent.stdout).contains("\"errors\":0"));
+    assert!(agent.stderr.is_empty());
     d.write(
         "lib.mz",
         "module lib\n fn twice(n: int): int\n   return n * 2\n end fn twice\nend module lib\n",
@@ -1004,5 +1002,56 @@ fn nested_import_and_public_member_are_typed_source_errors() {
             .iter()
             .any(|i| matches!(i, ProjectIssue::Loader(_))),
         "a late import must never attempt to load missing.mz"
+    );
+}
+
+#[test]
+fn project_markers_map_real_rustc_lowering_error_and_keep_code_semantics() {
+    use mzizi_lang_compiler::run::{build, lower_project, project_error_origin};
+    let d = Fixture::new();
+    d.write(
+        "app.mz",
+        "program app\n import geo\n fn main\n print(geo.value())\n end fn main\nend program app\n",
+    );
+    d.write(
+        "geo.mz",
+        "module geo\n public fn value: int\n return 42\n end fn value\nend module geo\n",
+    );
+    let mut package = lower_project(&d.load("app.mz")).unwrap();
+    let geo = &mut package
+        .files
+        .iter_mut()
+        .find(|(name, _)| name == "src/geo.rs")
+        .unwrap()
+        .1;
+    assert!(geo.contains("// @mz geo.mz:3:2"));
+    let lines: Vec<_> = geo.lines().collect();
+    let marker = lines
+        .iter()
+        .position(|line| line.contains("// @mz geo.mz:3:2"))
+        .unwrap();
+    let generated_line = marker + 2;
+    assert_eq!(
+        project_error_origin(
+            &package,
+            &format!("error[E0308]: test\n --> src/geo.rs:{generated_line}:1")
+        ),
+        Some(("geo.mz".into(), 3, 2))
+    );
+    assert!(project_error_origin(&package, "error\n --> /tmp/not-owned.rs:1:1").is_none());
+    let out = d.path("fault-package");
+    // Write the genuine package then inject an error in the generated code;
+    // never change compiler production lowering or add a feature flag.
+    mzizi_lang_compiler::run::write(&package, &out).unwrap();
+    let source = out.join("src/geo.rs");
+    let code = std::fs::read_to_string(&source).unwrap();
+    let mut bad = code.lines().map(str::to_string).collect::<Vec<_>>();
+    bad[marker + 1] = "    return missing_test_symbol;".into();
+    std::fs::write(source, bad.join("\n")).unwrap();
+    let error = build(&package, &out, false).unwrap_err();
+    assert_eq!(
+        project_error_origin(&package, &error.to_string()),
+        Some(("geo.mz".into(), 3, 2)),
+        "{error}"
     );
 }

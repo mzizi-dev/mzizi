@@ -75,13 +75,16 @@ fn lower_file(
         sites: Vec::new(),
         ret: crate::expr::Ty::Nothing,
         exports,
+        marker_file: Some(&file.file),
     };
     let mut code = String::new();
     for e in &body.enums {
+        lw.marker(&mut code, e.name_span);
         lw.enum_decl(e, &mut code);
         lw.enum_columns(e, &mut code);
     }
     for r in &body.records {
+        lw.marker(&mut code, r.name_span);
         lw.record_decl(r, &mut code);
     }
     for f in &body.fns {

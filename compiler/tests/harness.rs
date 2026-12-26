@@ -93,6 +93,8 @@ const PROGRAM_SOURCES: &[&str] = &[
     "parse/program",
     "program.rs",
     "program",
+    "project.rs",
+    "project",
     "run.rs",
     "run",
     "main.rs",
@@ -223,7 +225,43 @@ fn every_trigger_reports_its_code_with_a_declared_fix_kind() {
             untriggered.push(c.code);
             continue;
         };
-        let report = check(trigger, "t.mz");
+        let report = if c.code.starts_with("MZ100") {
+            let root = std::env::temp_dir().join(format!(
+                "mz-harness-project-{}-{}",
+                std::process::id(),
+                c.code
+            ));
+            std::fs::create_dir(&root).unwrap();
+            std::fs::write(root.join("t.mz"), trigger).unwrap();
+            std::fs::write(
+                root.join("lib.mz"),
+                "module lib\n fn hidden: int\n return 1\n end fn hidden\nend module lib\n",
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("cycle.mz"),
+                "module cycle\n import leaf\nend module cycle\n",
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("leaf.mz"),
+                "module leaf\n import cycle\nend module leaf\n",
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("executable.mz"),
+                "program executable\n fn main\n end fn main\nend program executable\n",
+            )
+            .unwrap();
+            let inspection =
+                mzizi_lang_compiler::project::inspect_path(&root.join("t.mz")).unwrap();
+            std::fs::remove_dir_all(root).unwrap();
+            mzizi_lang_compiler::diagnostic::CheckReport {
+                diagnostics: inspection.issues.iter().map(|i| i.diagnostic()).collect(),
+            }
+        } else {
+            check(trigger, "t.mz")
+        };
         let hits: Vec<_> = report
             .diagnostics
             .iter()

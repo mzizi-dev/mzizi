@@ -856,8 +856,12 @@ questions are decided; all other questions in §14 remain open.
 
 Wave 1 may proceed. The Q9–12 implementation is after the modules and
 required source-diagnostic groundwork. The owner has not approved Q4–8 or
-Q13–19; those choices still gate their relevant work. This decision does not
+Q13, Q15–18; those choices still gate their relevant work. This decision does not
 claim that a feature is implemented or change the Phase 0 benchmark gate.
+
+### Owner decisions recorded 2026-12-26
+
+The owner approved Q14 and Q19: generated Rust source markers (§5.1) rather than a separate map file, and the Tier 2 diagnostic family `MZ10xx` (§10). These decisions authorize their corresponding work only; no other questions or implementation status change.
 
 1. **Module layout.** Flat only, every module beside the entry file (§1.2, this RFC), or dotted paths into subdirectories
    (`import shapes.circle` reads `shapes/circle.mz`) in M2? Flat is simpler for a small model and for the loader. Dotted

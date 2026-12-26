@@ -15,12 +15,11 @@ pub fn project_command(
         project::{FileKind, inspect_path},
         run::{RunError, build, cache_dir, lower_project, write},
     };
-    if agent {
-        eprintln!(
-            "mz: project --agent requires the registered Tier 2 diagnostic protocol; use human check for this draft"
-        );
+    if agent && command != "check" {
+        eprintln!("mz: project --agent is currently supported for check only");
         return ExitCode::from(2);
     }
+    let started = std::time::Instant::now();
     if !matches!(command, "check" | "build" | "run") {
         eprintln!("mz: project `{command}` is not supported yet; use check, build or run");
         return ExitCode::from(2);
@@ -32,6 +31,42 @@ pub fn project_command(
             return ExitCode::from(2);
         }
     };
+    if agent {
+        let diagnostics: Vec<_> = inspection
+            .issues
+            .iter()
+            .map(|issue| issue.diagnostic())
+            .collect();
+        let errors = diagnostics
+            .iter()
+            .filter(|d| d.severity == crate::diagnostic::Severity::Error)
+            .count();
+        let warnings = diagnostics.len() - errors;
+        let exact = diagnostics
+            .iter()
+            .filter(|d| {
+                d.fix
+                    .as_ref()
+                    .is_some_and(|f| f.confidence == crate::diagnostic::Confidence::Exact)
+            })
+            .count();
+        for d in diagnostics {
+            println!("{}", d.to_ndjson());
+        }
+        print!(
+            "{}",
+            crate::diagnostic::summary_ndjson(
+                Some(inspection.parsed.files.len()),
+                errors,
+                warnings,
+                exact,
+                None,
+                None,
+                started.elapsed().as_millis()
+            )
+        );
+        return ExitCode::from(if inspection.is_clean() { 0 } else { 1 });
+    }
     let run = command == "run";
     let mut stream: Box<dyn Write> = if run {
         Box::new(std::io::stderr())
@@ -82,7 +117,10 @@ pub fn project_command(
         return ExitCode::from(2);
     };
     if entry.kind != FileKind::Program {
-        eprintln!("mz: a module is not an executable program; use its importing entry");
+        eprintln!(
+            "{}:1:1: error [MZ1007] a module is not an executable program; use its importing entry",
+            entry.file
+        );
         return ExitCode::from(if run { 3 } else { 1 });
     }
     let package = match lower_project(&inspection.project) {
@@ -115,9 +153,19 @@ pub fn project_command(
     {
         Ok(binary) => binary,
         Err(e @ RunError::Build(_)) => {
+            let origin = crate::run::project_error_origin(&package, &e.to_string());
+            let nominated = origin.unwrap_or_else(|| (entry.file.clone(), 1, 1));
+            let excerpt = inspection
+                .project
+                .files
+                .iter()
+                .find(|f| f.file == nominated.0)
+                .and_then(|f| f.source.lines().nth(nominated.1.saturating_sub(1) as usize))
+                .unwrap_or("")
+                .trim();
             eprintln!(
-                "{}:1:1: error [MZ0990] checked project's Rust did not compile — a bug in mz: {e}",
-                entry.file
+                "{}:{}:{}: error [MZ0990] checked project's Rust did not compile — a bug in mz: {e} ({excerpt})",
+                nominated.0, nominated.1, nominated.2
             );
             return ExitCode::from(3);
         }

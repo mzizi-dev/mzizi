@@ -36,6 +36,7 @@ impl Lower<'_> {
             self.visibility(&r.name)
         );
         for f in &r.fields {
+            self.marker(out, f.span);
             let _ = writeln!(
                 out,
                 "    {}{}: {},",
@@ -82,6 +83,7 @@ impl Lower<'_> {
 
     /// One method of record `r`, as a `&self` method of its `impl`.
     fn record_method(&mut self, r: &RecordDecl, m: &FnDecl, out: &mut String) {
+        self.marker(out, m.name_span);
         self.types.clear();
         self.types
             .insert("self".to_string(), Ty::Record(crate::expr::intern(&r.name)));

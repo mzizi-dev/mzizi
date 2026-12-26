@@ -289,7 +289,7 @@ pub(crate) fn check_with_namespace(
     {
         if namespace.imports.contains(name) {
             diags.push(Diagnostic::error(
-                "MZ0921",
+                "MZ1008",
                 file,
                 span,
                 format!(
@@ -674,7 +674,7 @@ impl<'a> FnCheck<'a> {
         for p in &f.params {
             if self.imports.contains(&p.name) {
                 self.err(
-                    "MZ0921",
+                    "MZ1008",
                     p.span,
                     format!("parameter `{}` conflicts with an imported module", p.name),
                 );
@@ -864,7 +864,7 @@ impl<'a> FnCheck<'a> {
     fn may_bind(&mut self, name: &str, span: Span) -> bool {
         if self.imports.iter().any(|import| import == name) {
             self.err(
-                "MZ0921",
+                "MZ1008",
                 span,
                 format!("binding `{name}` conflicts with an imported module"),
             );

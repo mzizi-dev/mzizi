@@ -66,6 +66,8 @@ pub enum LoadErrorKind {
     ProgramImport,
     /// A repeated import in one file.
     DuplicateImport,
+    /// Foreign module syntax.
+    ForeignSpelling,
 }
 
 /// A loader failure with source coordinates and an optional repair.
@@ -136,9 +138,87 @@ fn is_line_content(t: &Token) -> bool {
     !matches!(t.kind, Tok::Doc(_) | Tok::Newline | Tok::Eof)
 }
 
+// Match only unmistakable line-leading foreign forms. The fix is exact for
+// local token rewrites; an import rewrite may require qualifications elsewhere.
+fn foreign_spelling(line: &str) -> Option<(u32, u32, String, Confidence)> {
+    let trimmed = line.trim_start();
+    let col = (line.len() - trimmed.len()) as u32 + 1;
+    let text = trimmed.trim_end();
+    let whole =
+        |replacement: String| Some((col, text.len() as u32, replacement, Confidence::Guess));
+    if let Some(rest) = text.strip_prefix("pub ")
+        && rest.starts_with("fn ")
+    {
+        return Some((col, 3, "public".into(), Confidence::Exact));
+    }
+    if let Some(rest) = text.strip_prefix("export function ")
+        && let Some(name) = rest.split(|c: char| c.is_whitespace() || c == '(').next()
+    {
+        return whole(format!("public fn {name}"));
+    }
+    if let Some(rest) = text.strip_prefix("import ") {
+        if let Some(name) = rest.strip_suffix(';').filter(|n| flat_name(n)) {
+            return Some((
+                col + 7 + name.len() as u32,
+                1,
+                String::new(),
+                Confidence::Exact,
+            ));
+        }
+        if rest.starts_with('{') {
+            let (_, path) = rest.split_once(" from ")?;
+            let name = path
+                .trim_matches(|c| matches!(c, '"' | '\'' | ';'))
+                .strip_prefix("./")?;
+            if flat_name(name) {
+                return whole(format!("import {name}"));
+            }
+        }
+    }
+    if let Some(rest) = text.strip_prefix("from ") {
+        let (name, _) = rest.split_once(" import ")?;
+        if flat_name(name) {
+            return whole(format!("import {name}"));
+        }
+    }
+    if let Some(rest) = text.strip_prefix("#include \"")
+        && let Some(name) = rest.strip_suffix(".h\"").filter(|n| flat_name(n))
+    {
+        return whole(format!("import {name}"));
+    }
+    if let Some(rest) = text.strip_prefix("use crate::") {
+        let name = rest.split("::").next()?;
+        if flat_name(name) {
+            return whole(format!("import {name}"));
+        }
+    }
+    if let Some(name) = text
+        .strip_prefix("mod ")
+        .and_then(|s| s.strip_suffix(';'))
+        .filter(|n| flat_name(n))
+    {
+        return whole(format!("import {name}"));
+    }
+    None
+}
+
 /// Parse only the declaration and the contiguous import header. Keep the actual
 /// lexer and spans, rather than treating arbitrary body text as a file path.
 fn header(file: &str, source: String, diagnostics: &mut Vec<LoadError>) -> Option<SourceFile> {
+    for (i, line) in source.lines().enumerate() {
+        if let Some((col, len, replacement, confidence)) = foreign_spelling(line) {
+            let span = Span::single(i as u32 + 1, col, len);
+            diagnostics.push(LoadError::error(LoadErrorKind::ForeignSpelling, file, span,
+                "use Mzizi flat imports and public declarations, not another language's module syntax")
+                .with_fix(span, replacement, confidence));
+        }
+    }
+    if diagnostics
+        .iter()
+        .any(|d| d.file == file && d.kind == LoadErrorKind::ForeignSpelling)
+    {
+        return None;
+    }
     let (tokens, lex_errors) = lex::lex_fragment(&source, file);
     let mut lines = tokens
         .split(|t| matches!(t.kind, Tok::Newline))
@@ -216,12 +296,26 @@ fn header(file: &str, source: String, diagnostics: &mut Vec<LoadError>) -> Optio
                     ));
                 }
             }
-            _ => diagnostics.push(LoadError::error(
-                LoadErrorKind::Import,
-                file,
-                span,
-                "expected a flat sibling module name in import",
-            )),
+            _ => {
+                let mut error = LoadError::error(
+                    LoadErrorKind::Import,
+                    file,
+                    span,
+                    "expected a flat sibling module name in import",
+                );
+                if let Some(name) = import_name.filter(|n| flat_name(n))
+                    && line.get(2).is_some_and(|t| matches!(t.kind, Tok::Dot))
+                    && let Some(last) = line.iter().rev().find(|t| is_line_content(t))
+                {
+                    let whole = Span {
+                        end_line: last.span.end_line,
+                        end_col: last.span.end_col,
+                        ..span
+                    };
+                    error = error.with_fix(whole, name.to_string(), Confidence::Guess);
+                }
+                diagnostics.push(error);
+            }
         }
     }
     Some(SourceFile {
@@ -948,22 +1042,24 @@ pub fn requires_project(source: &str) -> bool {
     };
     match first.first().and_then(ident) {
         Some("module") => true,
-        Some("program") => lines.any(|line| match line.first().and_then(ident) {
-            Some("import") => !line
-                .get(1)
-                .is_some_and(|t| matches!(t.kind, Tok::LParen | Tok::Equals | Tok::Dot)),
-            Some("public") => line.get(1).is_some_and(|t| {
-                matches!(&t.kind, Tok::Keyword("fn" | "enum" | "contract"))
-                    || matches!(&t.kind,Tok::Ident(w) if w=="record")
-            }),
-            _ => false,
-        }),
+        Some("program") => {
+            source.lines().any(|line| foreign_spelling(line).is_some())
+                || lines.any(|line| match line.first().and_then(ident) {
+                    Some("import") => !line
+                        .get(1)
+                        .is_some_and(|t| matches!(t.kind, Tok::LParen | Tok::Equals | Tok::Dot)),
+                    Some("public") => line.get(1).is_some_and(|t| {
+                        matches!(&t.kind, Tok::Keyword("fn" | "enum" | "contract"))
+                            || matches!(&t.kind,Tok::Ident(w) if w=="record")
+                    }),
+                    _ => false,
+                })
+        }
         _ => false,
     }
 }
 
-/// A source-located project issue. New project categories have no provisional
-/// MZ number: the registered code family must be decided independently.
+/// A source-located project issue mapped to the approved diagnostic family.
 #[derive(Clone, Debug, PartialEq)]
 pub enum ProjectIssue {
     /// Source-closure issue.
@@ -1016,13 +1112,53 @@ impl ProjectIssue {
     pub fn is_error(&self) -> bool {
         !matches!(self, Self::Diagnostic(d) if d.severity == crate::diagnostic::Severity::Warning)
     }
-    /// Existing registered diagnostic number when applicable, not a fabricated
-    /// number for a new diagnostic family.
+    /// Stable diagnostic code from the approved Tier 2 family or a reused code.
     pub fn code(&self) -> Option<&'static str> {
         match self {
             Self::Diagnostic(d) => Some(d.code),
-            _ => None,
+            Self::Loader(x) => Some(match x.kind {
+                LoadErrorKind::Declaration => "MZ1001",
+                LoadErrorKind::Import => "MZ1002",
+                LoadErrorKind::Cycle => "MZ1003",
+                LoadErrorKind::ProgramImport => "MZ1007",
+                LoadErrorKind::DuplicateImport => "MZ1008",
+                LoadErrorKind::ForeignSpelling => "MZ1009",
+            }),
+            Self::Syntax { issue, .. } => Some(match issue.kind {
+                crate::parse::ProjectSyntaxErrorKind::Import
+                | crate::parse::ProjectSyntaxErrorKind::Public => "MZ1006",
+                crate::parse::ProjectSyntaxErrorKind::ModuleMain => "MZ1007",
+            }),
+            Self::Reference(x) => Some(match x.error {
+                ResolveExportError::PrivateName => "MZ1004",
+                ResolveExportError::UnknownName => "MZ1005",
+                ResolveExportError::NotImported => "MZ0707",
+                ResolveExportError::WrongKind => "MZ0905",
+                ResolveExportError::AmbiguousName => "MZ0921",
+                _ => "MZ0990",
+            }),
+            Self::Surface(_) => Some("MZ1004"),
+            Self::Context { .. } => Some("MZ0990"),
         }
+    }
+    /// Render this issue through the existing diagnostic protocol.
+    pub fn diagnostic(&self) -> crate::diagnostic::Diagnostic {
+        if let Self::Diagnostic(d) = self {
+            return d.clone();
+        }
+        let mut d = crate::diagnostic::Diagnostic::error(
+            self.code().expect("every project issue is coded"),
+            self.file(),
+            self.span(),
+            self.message(),
+        );
+        d.fix = self.fix().cloned();
+        if let Self::Syntax { issue, .. } = self
+            && issue.kind == crate::parse::ProjectSyntaxErrorKind::Public
+        {
+            d = d.with_fix(issue.span, "", Confidence::Exact);
+        }
+        d
     }
     /// Existing repair, where the loader or registered diagnostic supplied one.
     pub fn fix(&self) -> Option<&Fix> {
@@ -1032,7 +1168,7 @@ impl ProjectIssue {
             _ => None,
         }
     }
-    /// A source-specific human explanation while project code approval is pending.
+    /// A source-specific human explanation.
     pub fn message(&self) -> String {
         use crate::parse::ProjectSyntaxErrorKind;
         match self {
@@ -1057,7 +1193,9 @@ impl ProjectIssue {
                     ResolveExportError::UnknownImporter => "the importing file is unknown",
                     ResolveExportError::NotImported => "the module is not directly imported here",
                     ResolveExportError::UnknownName => "the module has no declaration of that name",
-                    ResolveExportError::PrivateName => "the declaration is private",
+                    ResolveExportError::PrivateName => {
+                        "the declaration is private; if intended as an export, add public in its declaring module"
+                    }
                     ResolveExportError::AmbiguousName => "multiple declarations share this name",
                     ResolveExportError::WrongKind => {
                         "the declaration is not valid in this position"

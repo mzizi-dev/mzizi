@@ -267,6 +267,7 @@ pub fn lower(p: &Program, source: &str) -> Package {
         sites: Vec::new(),
         ret: Ty::Nothing,
         exports: std::collections::BTreeSet::new(),
+        marker_file: None,
     };
     let mut body = String::new();
     for e in &p.enums {
@@ -457,9 +458,16 @@ struct Lower<'a> {
     ret: Ty,
     /// Top-level declarations exported by the current module.
     exports: std::collections::BTreeSet<String>,
+    marker_file: Option<&'a str>,
 }
 
 impl Lower<'_> {
+    fn marker(&self, out: &mut String, span: crate::diagnostic::Span) {
+        if let Some(file) = self.marker_file {
+            let _ = writeln!(out, "// @mz {file}:{}:{}", span.start_line, span.start_col);
+        }
+    }
+
     fn visibility(&self, name: &str) -> &'static str {
         if self.exports.contains(name) {
             "pub "
@@ -502,6 +510,7 @@ impl Lower<'_> {
     }
 
     fn function(&mut self, f: &FnDecl, out: &mut String) {
+        self.marker(out, f.name_span);
         self.types.clear();
         self.ret = f.ret.map_or(Ty::Nothing, |r| r.ty);
         let params: Vec<String> = f
@@ -546,6 +555,7 @@ impl Lower<'_> {
     }
 
     fn stmt(&mut self, s: &Stmt, depth: usize, out: &mut String) {
+        self.marker(out, s.span);
         let pad = "    ".repeat(depth);
         // A `match` on a result used as a value: its cases' names are typed before the value
         // is, since a branch is typed by what it reads (`case ok v` then `v`).
@@ -1079,6 +1089,37 @@ pub fn write(pkg: &Package, dir: &Path) -> Result<(), RunError> {
             .map_err(|e| RunError::Io(format!("cannot write {}: {e}", path.display())))?;
     }
     Ok(())
+}
+
+/// Resolve the first rustc arrow against the exact generated package bytes.
+/// Never opens a rustc-supplied path; only package-owned generated files match.
+pub fn project_error_origin(pkg: &Package, error: &str) -> Option<(String, u32, u32)> {
+    for line in error.lines() {
+        let Some(location) = line.trim().strip_prefix("--> ") else {
+            continue;
+        };
+        let mut parts = location.rsplitn(3, ':');
+        let _column: usize = parts.next()?.parse().ok()?;
+        let generated_line: usize = parts.next()?.parse().ok()?;
+        let path = parts.next()?;
+        let (_, content) = pkg.files.iter().find(|(name, _)| name == path)?;
+        if generated_line == 0 {
+            return None;
+        }
+        let lines: Vec<_> = content.lines().collect();
+        if generated_line > lines.len() {
+            return None;
+        }
+        let marker = lines[..generated_line]
+            .iter()
+            .rev()
+            .find_map(|line| line.trim().strip_prefix("// @mz "))?;
+        let mut source = marker.rsplitn(3, ':');
+        let col = source.next()?.parse().ok()?;
+        let line = source.next()?.parse().ok()?;
+        return Some((source.next()?.to_owned(), line, col));
+    }
+    None
 }
 
 /// `cargo build --offline --quiet` in `dir`, into `dir/target`. Returns the binary's path.
