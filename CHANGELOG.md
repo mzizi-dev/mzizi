@@ -17,6 +17,14 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Changed — `portal` documented as deliberately open surface (#5)
+
+- **`primitives/README.md`, `design/RFC-0001-syntax.md` §1.5 and `design/RFC-0006-contracts.md` §8.4** say what the `portal` attribute on the primitives' root elements is: an ordinary view attribute that carries the component's documentation URL, `https://mzizi.dev/components/<kebab-case name>`, by convention. Neither of the issue's other options was taken: making it first-class is an RFC-0001 §1.5 amendment that has not been made, and deleting it would have changed the frozen benchmark task specs and the Mzizi arm's prompt. Docs only: no code or `.mz` file changed. Contributed by @Ggboykxz (#131).
+
+### Changed — CHARTER.md §1 says what `mz build` lowers (#46)
+
+- **`CHARTER.md` §1, "What Mzizi is":** the paragraph's last sentence, "It emits no Rust yet.", is replaced, because `mz build` lowers a `service` to Rust, and `mz build` and `mz run` lower a `program`. Docs only: no code changed, and "That is the design and the goal, not the state" is untouched. Contributed by @Ggboykxz (#130).
+
 ### Fixed — a `match` in a service handler is one `MZ0410`, as in a view (#65)
 
 - **`mz check`:** a `match` line in a service handler is now the same one error a `match` in a view is: `MZ0410`, the whole block skipped, no fix. It was the handler's catch-all `MZ0811`, which recovered a single line, so the arms and the statements after the block cascaded into their own errors, and `mz fix` could then delete a correct line. The statements after the block are still checked. Contributed by @Ggboykxz (#129).
