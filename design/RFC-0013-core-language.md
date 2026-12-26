@@ -826,8 +826,8 @@ end
   v0"). A `match` on an option is `MZ0711`, naming `when x is none` (§8). `switch` is `MZ0933`
   with the `exact` fix `match`, `default:` gets `else`, and a trailing `:` on a `case` line is
   deleted. Python's `case _` and Rust's `_ =>` wildcard are `MZ0933` with the `exact` fix `else`,
-  not a name `MZ0708` cannot find. RFC-0001 §4.7's `MZ0410` (`match` in a view) is unchanged:
-  views still have no `match`.
+  not a name `MZ0708` cannot find. RFC-0001 §4.7's `MZ0410` (`match` in a view or a service
+  handler) is unchanged: neither has a `match`.
 
 ### 7.3 Loops
 

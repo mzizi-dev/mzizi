@@ -226,6 +226,17 @@ compiler knows that an explicit `role` _replaces_ implicit semantics, the
 scanned so dynamic-class construction is impossible — another corpus rule
 made structural).
 
+One clarification ([`mzizi-dev/mzizi#5`](https://github.com/mzizi-dev/mzizi/issues/5)):
+the attribute lines a view writes that are not the three above are open, not an
+enumerated set: any `name = value` line is accepted. The checked values above are
+the design. `mz check` does not check the value of `slot`, `role` or `class` today.
+`portal`, the documentation URL on the primitives' root elements
+(`https://mzizi.dev/components/<kebab-case name>`), is an ordinary attribute:
+deliberately open surface, not first-class. Rendering a component writes it as
+`data-portal` ([RFC-0017](./RFC-0017-render.md)). It would become first-class only by
+an amendment to this section naming the rule it would enforce; no such amendment has
+been made.
+
 ### 1.6 `contract` is part of the component — _FM-3, and the whole Phase 0 metric_
 
 The charter defines a defect as _compiles clean but behaviorally wrong_.
@@ -345,7 +356,7 @@ language itself.
    | `MZ0407` | `if open`                                       | there is no `if`; `exact` fix is `when`, and the block parses as a `when`         |
    | `MZ0408` | `slot = "x"` directly under `view`              | one diagnostic per run of such lines; attributes belong on an element             |
    | `MZ0409` | `span class = "x"`                              | an element word stands alone on its line; the tail was silently kept before       |
-   | `MZ0410` | `match size` in a view                          | there is no `match`: one `when size is x` per variant; no fix, it is one-to-many  |
+   | `MZ0410` | `match size` in a view or a service handler     | there is no `match`: one `when size is x` per variant; no fix, it is one-to-many  |
    | `MZ0313` | `icon class "size-14" height 48`                | a `height` that disagrees with its class (FM-11); `exact` fix is the rendered px  |
    | `MZ0411` | blocks nested more than 64 deep                 | once per file; the block is skipped, not read (item 8 below); no fix              |
 
