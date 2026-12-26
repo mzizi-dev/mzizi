@@ -1049,6 +1049,10 @@ fn project_markers_map_real_rustc_lowering_error_and_keep_code_semantics() {
     bad[marker + 1] = "    return missing_test_symbol;".into();
     std::fs::write(source, bad.join("\n")).unwrap();
     let error = build(&package, &out, false).unwrap_err();
+    assert!(
+        !error.to_string().contains('\u{1b}'),
+        "captured Cargo diagnostics must never carry ANSI escapes"
+    );
     assert_eq!(
         project_error_origin(&package, &error.to_string()),
         Some(("geo.mz".into(), 3, 2)),

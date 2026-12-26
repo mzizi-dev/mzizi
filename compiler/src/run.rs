@@ -1129,6 +1129,10 @@ pub fn build(pkg: &Package, dir: &Path, release: bool) -> Result<PathBuf, RunErr
     cmd.arg("build")
         .arg("--offline")
         .arg("--quiet")
+        // Captured rustc diagnostics are parsed as text. Explicitly override
+        // inherited CARGO_TERM_COLOR (CI often forces colors).
+        .arg("--color")
+        .arg("never")
         .arg("--manifest-path")
         .arg(dir.join("Cargo.toml"))
         .env("CARGO_TARGET_DIR", &target);
