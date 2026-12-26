@@ -168,8 +168,9 @@ pub struct Handler {
     pub body: Vec<Stmt>,
     /// Where the block's `end` is, or the end of file when it never closed.
     pub end_span: Span,
-    /// Whether the block reached its own `end`. An unclosed block is already `MZ0204`,
-    /// so it is not also reported as a path without a `respond`.
+    /// Whether the block reached its own `end` with every statement read. An unclosed block
+    /// is already `MZ0204` and a skipped `match` is already `MZ0410`, so neither is also
+    /// reported as a path without a `respond`.
     pub closed: bool,
 }
 

@@ -488,9 +488,13 @@ impl Parser {
         stack: &mut Vec<Open>,
         records: &[String],
     ) -> (Vec<Stmt>, Span, bool) {
+        let skipped = self.skipped.len();
         let (body, stop) = self.statements(stack, records);
+        // A `match` skipped in here is already `MZ0410`, and its arms may be where the path
+        // responds, so the handler does not count as closed for `MZ0804`.
+        let whole = self.skipped.len() == skipped;
         match stop {
-            Stop::End(span) => (body, span, !self.unwinding),
+            Stop::End(span) => (body, span, whole && !self.unwinding),
             Stop::Abrupt(span) => (body, span, false),
             Stop::Else => unreachable!("`else` outside a `when` is handled in `statements`"),
         }

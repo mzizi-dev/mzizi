@@ -501,6 +501,24 @@ fn a_match_in_a_handler_is_one_mz0410_and_skips_its_block() {
 }
 
 #[test]
+fn a_match_whose_arms_respond_is_still_one_mz0410() {
+    // The `respond` lines are inside the skipped block, so the path looks as if it never
+    // responds. That is the same mistake, not a second one: no MZ0804 beside the MZ0410,
+    // in a route, inside a `when`, or in `case` arms with no `end` of their own.
+    for body in [
+        "    match name\n      case \"badge\"\n        respond 200\n      else\n        respond 404\n    end\n",
+        "    match name\n      \"badge\" => respond 200\n      _ => respond 404\n    end\n",
+        "    when name is \"x\"\n      match name\n        case \"x\"\n          respond 200\n      end\n    else\n      respond 404\n    end\n",
+    ] {
+        let src = service(&format!(
+            "  route r\n    get \"/r/{{name}}\"\n{body}  end\n"
+        ));
+        let codes: Vec<&str> = errors(&src).iter().map(|d| d.code).collect();
+        assert_eq!(codes, ["MZ0410"], "{body}");
+    }
+}
+
+#[test]
 fn a_mistake_after_a_match_block_in_a_handler_is_still_reported() {
     // Skipping the `match` block stops at its `end`: the `return` after it is its own
     // error, as after a `match` in a view. The `respond` after the `return` keeps the
