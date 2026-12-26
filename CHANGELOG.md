@@ -50,9 +50,10 @@ the language harness registers module, import, public and qualified names
 with the actual geometry/main example pair; lowering CI runs it and checks
 byte-identical generated packages. Directory check follows real project
 closures, reports each sibling diagnostic once in sorted source order, and
-retains one summary; project contract remains explicitly unsupported. Full repair semantics, typed interop and
-compiler release remain gated.
-P1/P4/P5 stay open.
+retains one summary; project contract remains explicitly unsupported. Full
+repair semantics, typed interop and a compiler release for the public `mz`
+remain open. `LANGUAGE-TRACKER.md` P1 and P5 move to 🟡 and P4 gains its
+evidence; none of the three is done.
 
 ### Added — RFC-0016, three deployment targets (design only)
 

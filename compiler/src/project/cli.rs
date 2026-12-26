@@ -2,8 +2,7 @@
 
 use std::{io::Write, process::ExitCode};
 
-/// In-repo driver for project-aware check/build/run while the new
-/// diagnostic family awaits its registered protocol. No guessed NDJSON codes.
+/// Project-aware check, build and run. `--agent` works with check only.
 pub fn project_command(
     command: &str,
     path: &str,

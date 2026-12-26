@@ -1,10 +1,10 @@
 # RFC-0014 — Tier 2: a working programming language, modules, the standard library, Rust interop and runnable builds
 
-**Status:** draft for review. **Nothing in this RFC is implemented.** Every syntax form below is
-designed, not built: `mz check` does not accept `import`, `module`, `public` or `extern` today (§3.2 gives
-what it reports instead), and no test reads these examples. Each wave in §12 names the tests that
-would make a form true, and until a wave's tests are on `main`, the tracker's rows stay as they
-are.
+**Status:** draft for review. **Only part of Wave 1 is implemented** (#203): `module`, `import`, `public` and
+qualified names (§1), generated source markers (§5.1) and `MZ1001` to `MZ1009` (§10). Rows P1, P4 and P5 of
+the tracker say exactly what works and what does not. Everything else below is designed, not built:
+`extern`, the standard library and every later wave. Each wave in §12 names the tests that would make a
+form true, and until a wave's tests are on `main`, the tracker's rows stay as they are.
 **Author:** the machine author (Claude), for the owner, on issue
 [#110](https://github.com/mzizi-dev/mzizi/issues/110) (the M2 goal, Refs #69).
 **Scope:** Tier 2 of [`LANGUAGE-TRACKER.md`](../LANGUAGE-TRACKER.md), rows P1–P12, as one design.

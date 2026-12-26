@@ -104,8 +104,7 @@ fn main() -> ExitCode {
     };
 
     // The project branch is selected only by contextual module syntax, not
-    // by every ordinary program. The public project diagnostic protocol is
-    // still gated; the in-repo driver can exercise the real human CLI flow.
+    // by every ordinary program.
     if mzizi_lang_compiler::project::requires_project(&src) {
         return mzizi_lang_compiler::project::project_command(
             command,
