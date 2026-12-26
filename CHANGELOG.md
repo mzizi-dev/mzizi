@@ -17,6 +17,43 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Added — Tier 2 source-project loader foundation (#110)
+
+The first Wave 1 component loads an entry and its flat sibling import closure,
+retains original source spans, sorts files and diagnostics, deduplicates shared
+imports and reports import cycles and invalid targets. Seven real-filesystem
+regressions cover success, failures and symlink rejection. This is internal
+compiler groundwork. The project parser now reads contextual module, import
+and public forms into native body trees with original spans, records top-level
+exports, and resolves direct qualified exports against the actual imported
+module declarations. Private, missing, ambiguous and indirectly imported names
+are rejected. Qualified calls, record construction, enum variants and type
+annotations now enter the existing body checker with direct public imported
+declarations and distinct nominal identities. Namespace shadowing and
+unqualified imported enum variants are rejected. Checked projects now lower
+to actual sibling Rust files sharing one crate runtime, with only public
+exports exposed. Real offline Cargo builds and executions cover cross-file
+calls, nominal records, enum values, transitive public return types and traps
+at their original source file. A content-checked generated-file manifest
+removes only unchanged stale Rust output and rejects foreign overwrite,
+traversal and symlink paths, and uses replacement writes to preserve unrelated
+hard links. The path-aware inspection API now retains actual source issues,
+checks the loaded closure, and a shared CLI adapter exercises human
+`check`, `build` and `run` on real projects. Thirty-five project regressions
+pass with the driver; ordinary programs and components keep their original
+path. Registered MZ1001–MZ1009 diagnostics use real project triggers and
+project check --agent emits ordered NDJSON. Generated project source markers
+map a real injected rustc error back to its original module. Captured Cargo
+diagnostics explicitly disable color so CI and terminal settings cannot
+obscure the rustc location. The public CLI adapter is prepared separately;
+the language harness registers module, import, public and qualified names
+with the actual geometry/main example pair; lowering CI runs it and checks
+byte-identical generated packages. Directory check follows real project
+closures, reports each sibling diagnostic once in sorted source order, and
+retains one summary; project contract remains explicitly unsupported. Full repair semantics, typed interop and
+compiler release remain gated.
+P1/P4/P5 stay open.
+
 ### Fixed — a `match` in a service handler is one `MZ0410`, as in a view (#65)
 
 - **`mz check`:** a `match` line in a service handler is now the same one error a `match` in a view is: `MZ0410`, the whole block skipped, no fix. It was the handler's catch-all `MZ0811`, which recovered a single line, so the arms and the statements after the block cascaded into their own errors, and `mz fix` could then delete a correct line. The statements after the block are still checked. Contributed by @Ggboykxz (#129).

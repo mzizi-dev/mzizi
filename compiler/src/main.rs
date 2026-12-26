@@ -103,6 +103,19 @@ fn main() -> ExitCode {
         }
     };
 
+    // The project branch is selected only by contextual module syntax, not
+    // by every ordinary program. The public project diagnostic protocol is
+    // still gated; the in-repo driver can exercise the real human CLI flow.
+    if mzizi_lang_compiler::project::requires_project(&src) {
+        return mzizi_lang_compiler::project::project_command(
+            command,
+            path,
+            out.as_deref(),
+            agent,
+            release,
+        );
+    }
+
     // `mz fix`: one pass of every `exact` fix (RFC-0001 §4.3), written back in place, then
     // the ordinary check of the result — so the output and the exit status describe the
     // file as it now is. `guess` fixes are never applied. A fix that was demoted to
@@ -373,7 +386,8 @@ fn many(command: &str, dir: &str, agent: bool) -> ExitCode {
     }
     let contract = command == "contract";
     let started = Instant::now();
-    let (mut errors, mut warnings, mut exact) = (0, 0, 0);
+    let mut all = mzizi_lang_compiler::diagnostic::CheckReport::default();
+    let mut seen_project = std::collections::BTreeSet::new();
     let (mut clauses, mut failed, mut tested) = (0, 0, None::<usize>);
     let mut unreadable = 0;
     for file in &files {
@@ -386,7 +400,44 @@ fn many(command: &str, dir: &str, agent: bool) -> ExitCode {
                 continue;
             }
         };
-        let (report, tally) = if contract {
+        let (report, tally) = if mzizi_lang_compiler::project::requires_project(&src) {
+            if contract {
+                eprintln!(
+                    "mz: {path} uses a module project; project contracts are not supported yet"
+                );
+                unreadable += 1;
+                continue;
+            }
+            let inspection = match mzizi_lang_compiler::project::inspect_path(file) {
+                Ok(inspection) => inspection,
+                Err(e) => {
+                    eprintln!("mz: cannot read project {path}: {e}");
+                    unreadable += 1;
+                    continue;
+                }
+            };
+            // Each file is still checked, including unimported modules. A
+            // diagnostic reached through several entry closures is emitted once.
+            let parent = file
+                .parent()
+                .expect("directory traversal found a child path");
+            let mut diagnostics = Vec::new();
+            for issue in &inspection.issues {
+                let mut d = issue.diagnostic();
+                d.file = parent.join(&d.file).to_string_lossy().into_owned();
+                if seen_project.insert(d.to_ndjson()) {
+                    diagnostics.push(d);
+                }
+            }
+            if !inspection.is_clean() && inspection.issues.iter().all(|i| !i.is_error()) {
+                eprintln!("mz: {path} project check did not complete");
+                unreadable += 1;
+            }
+            (
+                mzizi_lang_compiler::diagnostic::CheckReport { diagnostics },
+                mzizi_lang_compiler::contract::Tally::default(),
+            )
+        } else if contract {
             check_contract(&src, &path)
         } else {
             (
@@ -394,19 +445,40 @@ fn many(command: &str, dir: &str, agent: bool) -> ExitCode {
                 mzizi_lang_compiler::contract::Tally::default(),
             )
         };
-        errors += report.error_count();
-        warnings += report.diagnostics.len() - report.error_count();
-        exact += report.exact_fixable();
         clauses += tally.clauses;
         failed += tally.failed;
         if let Some(n) = tally.tested {
             tested = Some(tested.unwrap_or(0) + n);
         }
-        if agent {
-            print!("{}", report.diagnostics_ndjson());
-        } else {
-            print_human(&report);
-        }
+        all.diagnostics.extend(report.diagnostics);
+    }
+    // Imported diagnostics can belong to a sibling later in traversal order.
+    // Preserve global deterministic path/span order and one final summary.
+    all.diagnostics.sort_by(|a, b| {
+        (
+            &a.file,
+            a.span.start_line,
+            a.span.start_col,
+            a.span.end_line,
+            a.span.end_col,
+            a.code,
+        )
+            .cmp(&(
+                &b.file,
+                b.span.start_line,
+                b.span.start_col,
+                b.span.end_line,
+                b.span.end_col,
+                b.code,
+            ))
+    });
+    let errors = all.error_count();
+    let warnings = all.diagnostics.len() - errors;
+    let exact = all.exact_fixable();
+    if agent {
+        print!("{}", all.diagnostics_ndjson());
+    } else {
+        print_human(&all);
     }
     let elapsed = started.elapsed().as_millis();
     let counts = contract.then_some((clauses, failed));

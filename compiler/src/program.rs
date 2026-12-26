@@ -255,11 +255,49 @@ pub const CONTEXTUAL_WORDS: &[&str] = &[
 /// The built-in type and function names, which no binding or `fn` reuses.
 pub const BUILT_IN_NAMES: &[&str] = &["int", "bool", "text", "list", "option", "print", "range"];
 
+/// Imported public declaration context. Bodies from other modules are never
+/// checked as if they belonged to this file; only their declarations are visible.
+#[derive(Default)]
+pub(crate) struct BodyNamespace {
+    pub(crate) module: bool,
+    pub(crate) imports: Vec<String>,
+    pub(crate) functions: Vec<FnDecl>,
+    pub(crate) records: Vec<RecordDecl>,
+    pub(crate) enums: Vec<EnumDecl>,
+}
+
 /// Check a program. Every diagnostic it finds, in no particular order (the report sorts).
 pub fn check(p: &Program, file: &str, src: &str) -> Vec<Diagnostic> {
+    check_with_namespace(p, file, src, &BodyNamespace::default())
+}
+
+pub(crate) fn check_with_namespace(
+    p: &Program,
+    file: &str,
+    src: &str,
+    namespace: &BodyNamespace,
+) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
     let mut fns: BTreeMap<&str, &FnDecl> = BTreeMap::new();
     let mut mains = Vec::new();
+    for (name, span) in p
+        .fns
+        .iter()
+        .map(|f| (&f.name, f.name_span))
+        .chain(p.records.iter().map(|r| (&r.name, r.name_span)))
+        .chain(p.enums.iter().map(|e| (&e.name, e.name_span)))
+    {
+        if namespace.imports.contains(name) {
+            diags.push(Diagnostic::error(
+                "MZ1008",
+                file,
+                span,
+                format!(
+                    "`{name}` is already an imported module — a declaration cannot take its name"
+                ),
+            ));
+        }
+    }
     for f in &p.fns {
         if f.name == "main" {
             mains.push(f);
@@ -312,7 +350,27 @@ pub fn check(p: &Program, file: &str, src: &str) -> Vec<Diagnostic> {
             seen.push(&param.name);
         }
     }
+    for imported in &namespace.functions {
+        fns.insert(&imported.name, imported);
+    }
+    let enums: std::borrow::Cow<'_, [EnumDecl]> = if namespace.enums.is_empty() {
+        std::borrow::Cow::Borrowed(&p.enums)
+    } else {
+        std::borrow::Cow::Owned(p.enums.iter().chain(&namespace.enums).cloned().collect())
+    };
+    let records: std::borrow::Cow<'_, [RecordDecl]> = if namespace.records.is_empty() {
+        std::borrow::Cow::Borrowed(&p.records)
+    } else {
+        std::borrow::Cow::Owned(
+            p.records
+                .iter()
+                .chain(&namespace.records)
+                .cloned()
+                .collect(),
+        )
+    };
     match mains.as_slice() {
+        _ if namespace.module => {}
         [] if p.stray_statements => {}
         [] => diags.push(Diagnostic::error(
             "MZ0902",
@@ -364,10 +422,16 @@ pub fn check(p: &Program, file: &str, src: &str) -> Vec<Diagnostic> {
         errors::check_columns(e, file, &mut diags);
     }
     diags.extend(records::check_records(
-        &p.records, &p.enums, &fns, file, src,
+        &records,
+        p.records.len(),
+        &enums,
+        &fns,
+        &namespace.imports,
+        file,
+        src,
     ));
     for f in &p.fns {
-        let mut cx = FnCheck::new(f, &fns, &p.enums, &p.records, file, src);
+        let mut cx = FnCheck::new(f, &fns, &enums, &records, &namespace.imports, file, src);
         cx.run();
         diags.append(&mut cx.diags);
     }
@@ -430,6 +494,7 @@ struct FnCheck<'a> {
     enums: &'a [EnumDecl],
     /// The program's records, whose fields and methods a value of their type has (§11).
     records: &'a [RecordDecl],
+    imports: &'a [String],
     /// The record whose method this is, when it is one: `self` is bound to that record
     /// (§11.2). `None` for an ordinary `fn`.
     receiver: Option<&'static str>,
@@ -466,6 +531,7 @@ impl<'a> FnCheck<'a> {
         fns: &'a BTreeMap<&'a str, &'a FnDecl>,
         enums: &'a [EnumDecl],
         records: &'a [RecordDecl],
+        imports: &'a [String],
         file: &'a str,
         src: &'a str,
     ) -> Self {
@@ -475,6 +541,7 @@ impl<'a> FnCheck<'a> {
             enums,
             src,
             records,
+            imports,
             receiver: None,
             in_always: false,
             loops: 0,
@@ -605,7 +672,13 @@ impl<'a> FnCheck<'a> {
             self.bind("self", Kind::Param, Ty::Record(record), None);
         }
         for p in &f.params {
-            if let Some(why) = reserved_name(&p.name) {
+            if self.imports.contains(&p.name) {
+                self.err(
+                    "MZ1008",
+                    p.span,
+                    format!("parameter `{}` conflicts with an imported module", p.name),
+                );
+            } else if let Some(why) = reserved_name(&p.name) {
                 self.err(
                     "MZ0921",
                     p.span,
@@ -789,6 +862,14 @@ impl<'a> FnCheck<'a> {
 
     /// Whether a new binding may take `name`; reports `MZ0921` when it may not.
     fn may_bind(&mut self, name: &str, span: Span) -> bool {
+        if self.imports.iter().any(|import| import == name) {
+            self.err(
+                "MZ1008",
+                span,
+                format!("binding `{name}` conflicts with an imported module"),
+            );
+            return false;
+        }
         if let Some(why) = reserved_name(name) {
             self.err(
                 "MZ0921",

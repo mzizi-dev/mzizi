@@ -588,6 +588,12 @@ pub fn lex(src: &str, file: &str) -> (Vec<Token>, Vec<Diagnostic>) {
     lex_with(src, file, program, program)
 }
 
+/// Tokenize an already-loaded project file with the ordinary program
+/// operators and comment diagnostics, regardless of its top-level kind.
+pub(crate) fn lex_project_file(src: &str, file: &str) -> (Vec<Token>, Vec<Diagnostic>) {
+    lex_with(src, file, true, true)
+}
+
 /// Tokenize a piece of a program on its own — the inside of a `{…}` interpolation — with
 /// a program's operators. Spans are relative to the piece: line 1, column 1 is its start.
 pub fn lex_fragment(text: &str, file: &str) -> (Vec<Token>, Vec<Diagnostic>) {

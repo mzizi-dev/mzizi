@@ -157,3 +157,30 @@ fn the_repository_primitives_and_examples_check_as_directories() {
         assert!(stdout.contains(r#""errors":0"#), "{sub}: {stdout}");
     }
 }
+
+#[test]
+fn directory_projects_check_real_closures_and_deduplicate_sibling_diagnostics() {
+    let d = Dir::new("project");
+    let module = "module geo\n public fn value: int\n return 42\n end fn value\nend module geo\n";
+    d.write("nested/geo.mz", module);
+    d.write("nested/main.mz", "program main\n import geo\n fn main\n print(geo.value())\n end fn main\nend program main\n");
+    let (code, stdout, stderr) = mz(&["check", "--agent"], d.path());
+    assert_eq!(code, Some(0), "{stdout}{stderr}");
+    assert!(stdout.contains(r#""files":2,"errors":0"#), "{stdout}");
+    d.write("nested/geo.mz", &module.replace("return 42", "return true"));
+    let (code, stdout, stderr) = mz(&["check", "--agent"], d.path());
+    assert_eq!(code, Some(1), "{stdout}{stderr}");
+    let diagnostics: Vec<_> = stdout
+        .lines()
+        .filter(|l| l.starts_with(r#"{"code":"#))
+        .collect();
+    assert_eq!(diagnostics.len(), 1, "{stdout}{stderr}");
+    assert!(diagnostics[0].contains("nested/geo.mz"), "{stdout}");
+    assert!(stdout.contains(r#""files":2,"errors":1"#), "{stdout}");
+    let (code, _, stderr) = mz(&["contract", "--agent"], d.path());
+    assert_eq!(code, Some(2));
+    assert!(
+        stderr.contains("project contracts are not supported yet"),
+        "{stderr}"
+    );
+}
