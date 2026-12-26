@@ -23,7 +23,7 @@ description = "Phase 0 benchmark runner: drives model-authored and agent-authore
 # dependency-free, and only the thing doing the measuring pays for these.
 [dependencies]
 ureq = { version = "=3.4.2", default-features = false }
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 # The backend scorer (RFC-0009 §2.3) is the probe crate, called in process: one reading of
 # `probes.toml`, shared with `mzprobe verify`. A workspace path dependency, so no new crate.
 mzizi-benchmark-probe = { version = "0.0.0", path = "../probe" }

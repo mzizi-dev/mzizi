@@ -19,8 +19,8 @@ change any Tier 1 construct, except where §3 says a Tier 1 follow-up is a prere
 > **Proposes to amend**, in full:
 >
 > - **RFC-0007 D7**, the open word for "depends on a module" (`use` means "needs a capability", RFC-0001
->   §1.7). §1.1 answers it with `import`, as the survey proposed (F27). D7 stays open until the owner
->   accepts this answer (§14, Q2).
+>   §1.7). §1.1 answers it with `import`, as the survey proposed (F27). The owner accepted this answer
+>   (§14, Q2; decision recorded 2026-12-25).
 > - **RFC-0007 G2.10**, the standard library's scope. §2.1 proposes a closed list that differs from G2.10
 >   and from the tracker's P2 row. The owner chooses (§14, Q4).
 > - **RFC-0013 §13.1**, `mz run`'s "a run needs no network" promise. It stays true for a program whose
@@ -33,8 +33,8 @@ change any Tier 1 construct, except where §3 says a Tier 1 follow-up is a prere
 >   that table as the one implementation of the text methods that the `text` module documents (RFC-0013
 >   §20 Q20, owner decision of 2026-10-08).
 >
-> Nothing above takes effect until the owner accepts this RFC. No amendment is applied to the other RFCs
-> by this document.
+> The recorded decisions in §14 authorize their corresponding work; unresolved questions remain provisional.
+> No amendment is applied to the other RFCs by this document.
 
 ---
 
@@ -555,17 +555,18 @@ generated code, and the author never writes a borrow (CL-5, R3).
 
 ### 6.5 What a crate changes about the offline promise
 
-A program with no `import crate` lowers to a package with no dependencies, which builds with
-`cargo build --offline` (RFC-0013 §13.1, unchanged). A program with one **must fetch** the crate on its first
-build, so the promise holds only for crate-free programs. §14, Q11, asks the owner to accept that. The
-per-user cache (RFC-0013 §13.1) keeps the fetch once per machine. `--offline` on a program whose crate is
-not cached is exit 2, with the message naming the crate.
+A crate-free program lowers to a dependency-free package and builds with
+`cargo build --offline` (RFC-0013 §13.1, unchanged). The owner approved an explicit first-fetch
+step for external crate dependencies (§14, Q11). A build must not silently fetch missing crates;
+a missing cached crate is exit 2, with the message naming the crate. The explicit fetch resolves the
+exact pin into a locked dependency set, and subsequent builds use that set offline. The command
+spelling for the fetch step is an implementation detail to be specified before Wave 5.
 
 ### 6.6 HTTP and TLS
 
 `http` (§2.1) needs TLS, and the standard library has none. Its implementation is one pinned crate, which
-makes `http` the first std module that depends on a crate, and the first call to `mz run`'s network
-behaviour that is not optional. **`http` is Wave 5, not Wave 3**, because it needs §6.2. Its tests use a
+makes `http` the first proposed std module that depends on a crate; dependency acquisition follows the
+explicit first-fetch rule in §6.5. The HTTP request itself is a runtime network effect. **`http` is Wave 5, not Wave 3**, because it needs §6.2. Its tests use a
 plain `http://` server started in the test (`std::net`), and an `https://` test is an integration test run
 in CI, not a unit test.
 
@@ -837,6 +838,26 @@ that, as the tracker's rule requires. Nothing in §12 changes P7–P12.
 
 Each is a decision this RFC made provisionally so that the design is whole. **Each needs the owner's yes, no or change before
 the wave that builds it.**
+
+### Owner decisions recorded 2026-12-25
+
+The owner approved the modules and typed interop direction. The following seven
+questions are decided; all other questions in §14 remain open.
+
+| Question | Decision |
+| --- | --- |
+| Q1 | Flat sibling modules only; dotted directory paths are deferred. |
+| Q2 | `import` for modules, `module` for library files, `public` for exports; `use` stays capabilities. |
+| Q3 | Qualified access only: `module.name`; no selective imports. |
+| Q9 | Exact crate versions (`import crate <name> "=x.y.z"`) and typed `extern fn` shims checked by `rustc`; no nightly rustdoc JSON dependency. |
+| Q10 | A sibling `<module>.rs` companion, copied verbatim, with unsafe code forbidden at the crate root. |
+| Q11 | Crate-free programs stay offline. External crate dependencies require an explicit first-fetch step before building; subsequent builds use the pinned, locked dependencies. |
+| Q12 | Defer C ABI and `export c`; no unsafe exception in M2. |
+
+Wave 1 may proceed. The Q9–12 implementation is after the modules and
+required source-diagnostic groundwork. The owner has not approved Q4–8 or
+Q13–19; those choices still gate their relevant work. This decision does not
+claim that a feature is implemented or change the Phase 0 benchmark gate.
 
 1. **Module layout.** Flat only, every module beside the entry file (§1.2, this RFC), or dotted paths into subdirectories
    (`import shapes.circle` reads `shapes/circle.mz`) in M2? Flat is simpler for a small model and for the loader. Dotted

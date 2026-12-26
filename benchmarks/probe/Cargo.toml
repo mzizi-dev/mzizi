@@ -20,7 +20,7 @@ description = "Backend-task probes (RFC-0009 §2.3): send each probe's HTTP requ
 #   this crate takes the reference implementation instead.
 [dependencies]
 ureq = { version = "=3.4.2", default-features = false }
-serde_json = "=1.0.151"
+serde_json = "=1.0.157"
 toml = "=0.9.8"
 
 [[bin]]

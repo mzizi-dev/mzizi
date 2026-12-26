@@ -4,13 +4,16 @@
 language construct and no change to what `mz` lowers today. The only numbers in it are measured
 in §11, on one machine, on one commit, each with its command. Nothing here says that Mzizi is
 faster or slower than any stack it names, and no pull request may say so from this document
-([AGENTS.md](../AGENTS.md), "The one rule that overrides the others").
+([AGENTS.md](../AGENTS.md), "The one rule that overrides the others"). Line numbers and quoted output
+are from the commits this RFC was written and reviewed at (`eed51a1` and `a816874`, October 2026), not
+from today's `main`.
 **Author:** the machine author (Claude), for the owner, on issue
 [#117](https://github.com/mzizi-dev/mzizi/issues/117) (Refs #117).
-**Scope:** five subjects, one teardown each: rustc and LLVM (§3), tokio (§4), mio (§5), the
-WebAssembly output (§6) and Dioxus (§7). Then the harness and contracts as inputs to optimisation
-(§8), the fast development loop (§9), a measurement plan (§10) and the measurements taken for
-this RFC (§11). Non-goals are in §12, and what this RFC does not claim is in §13.
+**Scope:** four subjects, one teardown each: rustc and LLVM (§3), tokio (§4), mio (§5) and the
+WebAssembly output (§6). Dioxus was the fifth until the owner took it out of the stack (§7). Then the
+harness and contracts as inputs to optimisation (§8), the fast development loop (§9), a measurement
+plan (§10) and the measurements taken for this RFC (§11). Non-goals are in §12, and what this RFC does
+not claim is in §13.
 
 > **Proposes to amend**, in full: none. §4, §5, §6 and §8 name places where RFC-0011 §8 (service
 > lowering), RFC-0013 §13.1 and §14 (`mz run` and the lowering of a program) would change if the
@@ -26,7 +29,7 @@ The owner asked, on 2026-10-20 (verbatim, also on #117):
 > Why are we not reverse engineering plain rust, tokio, wasm, mio, dioxus to be the best optimal language and component architecture, and toolchain, compiler. Pull out all the things that make each slow and be build for speed, data structure, code optimization, code knowledge through our harness and contracts etc.
 
 The request has a goal and a method. The goal is that Mzizi's compiler, runtime, components and
-toolchain are designed for speed, and that each design choice names the cost it removes. The method is to take each of the five stacks apart and find where its cost is. The
+toolchain are designed for speed, and that each design choice names the cost it removes. The method is to take each of the stacks apart and find where its cost is. The
 charter's goal is the same in its own words: Mzizi is to stand against the best existing language
 for each kind of task, and that is measured against the kill criterion, not assumed
 ([CHARTER.md](../CHARTER.md) §1, §4). This RFC does not replace the kill criterion.
@@ -74,11 +77,11 @@ design** that the teardown still has to cite to a pinned source revision. The la
 as such. This RFC does not yet cite upstream source lines for it, and no change may depend on an
 upstream claim until its teardown document does.
 
-**Licences.** The owner's framing, agreed on 2026-10-20, is that all five subjects are open
+**Licences.** The owner's framing, agreed on 2026-10-20, is that all the subjects are open
 source under MIT or Apache-2.0, so the teardown reads and profiles their source and design
 documents. The licences as understood, to be confirmed from each pinned tree before any copy:
-rustc is MIT or Apache-2.0; LLVM is Apache-2.0 with the LLVM exception; tokio and mio are MIT;
-Dioxus is MIT or Apache-2.0. WebAssembly is a W3C specification, not code, and the tools that
+rustc is MIT or Apache-2.0; LLVM is Apache-2.0 with the LLVM exception; tokio and mio are MIT.
+WebAssembly is a W3C specification, not code, and the tools that
 shape its output (LLVM's WebAssembly backend, Binaryen's `wasm-opt`, `twiggy`) are open source.
 This RFC copies no code. §14 Q3 says what a future copy must keep.
 
@@ -151,7 +154,7 @@ LLVM (§12).
 
 - **Generic-heavy output.** It multiplies code for every instance, and the lowering can avoid it.
 - **Unmeasured `rustc` flags.** A flag goes in only with a size or time measurement behind it.
-- **A panic strategy change without the exit contract.** `CLAUDE.md` states that `mz run` exits 101
+- **A panic strategy change without the exit contract.** `AGENTS.md` states that `mz run` exits 101
   for a panic on `main`'s thread. `panic = "abort"` would end such a process by `SIGABRT`
   instead, which is 128 plus 6. So `panic = "abort"` is not adopted until the exit contract is
   amended (§14 Q2). Its size effect may still be measured.
@@ -174,7 +177,7 @@ LLVM (§12).
 
 A lowered service is a tokio program. `lower.rs` writes `#[tokio::main]` with the multi-thread
 runtime (features `rt-multi-thread`, `macros` and `net`, line 123), and binds a `TcpListener`
-on `127.0.0.1` (lines 888–905). The request handler is `async fn handle` (line 874), but the work
+on `127.0.0.1` (lines 888–905; since then, on the address in `HOST` when one is set). The request handler is `async fn handle` (line 874), but the work
 of a request is `dispatch` (line 795), which is **synchronous**: it routes the request, runs the
 service's routes and builds the reply without awaiting anything. So the runtime's job for a request
 is to accept a connection and poll the future that hyper and axum spawn for it. No handler waits
@@ -225,7 +228,7 @@ perf suite covers programs and not services, and the repository has no load driv
   runtime with `tokio::runtime::Builder::new_current_thread` when the service has no await point
   in its dispatch path. Gate: `mzprobe verify` for B1 (correctness against the Mzizi and axum
   references, which CI runs), and the request latency and throughput of B1 on the timing machine
-  (§10 M9). It changes the `PINS` features, which must stay in step with B1's manifest (`CLAUDE.md`).
+  (§10 M9). It changes the `PINS` features, which must stay in step with B1's manifest (`AGENTS.md`).
   RFC-0016 Q13 would also change the tokio features (adding `signal`, for graceful shutdown), so the
   two changes touch the same line and should be decided together.
   Status: not started; §14 Q8 decides whether to measure first.
@@ -268,8 +271,8 @@ Not measured here. The cost of a server's I/O needs a load driver (§10 M9).
 calls an interface that the host implements: a native host implements it over the operating system,
 a single-threaded host implements it over its own event loop, and a test host implements it over a
 fixture. This is the direction the owner cites in registry #502, which this repository does not read
-(Repo boundaries, [AGENTS.md](../AGENTS.md)), and it is the open question [RFC-0014](./RFC-0014-tier2.md) §2.6 (a draft, on `staging`) leaves
-for capabilities. RFC-0016 (three deployment targets, a draft in #123, design approved by the owner
+(Repo boundaries, [AGENTS.md](../AGENTS.md)), and it is the open question [RFC-0014](./RFC-0014-tier2.md) §2.6 (a draft) leaves
+for capabilities. [RFC-0016](./RFC-0016-three-targets.md) (three deployment targets, a draft, design approved by the owner
 on 2026-10-21) takes a related but different route for Workers: it keeps the target-neutral core
 (`dispatch` and the reply type) and replaces the tokio and axum glue per target (RFC-0016 §4.4), and it
 says what the I/O adapters must provide (RFC-0016 §5.4). §14 Q13 asks how the two fit.
@@ -367,57 +370,19 @@ default there.
 
 ---
 
-## 7. Dioxus
+## 7. Dioxus: no longer a subject
 
-### 7.1 What is decided, and where it conflicts
+The owner's request of 2026-10-20 named Dioxus, and the first draft of this RFC had a teardown of it.
+On 2026-11-04 the owner decided that **Dioxus is no longer part of the Mzizi stack**
+([`mzizi-registry#635`](https://github.com/mzizi-dev/mzizi-registry/issues/635), and the banner at the
+top of [CHARTER.md](../CHARTER.md)). So this RFC takes nothing from it, proposes no render path through
+it, and schedules no measurement of it. Nothing about it was measured. What replaces it as the Rust-side
+rendering target is open for the owner, and this RFC does not name one.
 
-Dioxus is a Rust UI framework. It builds a virtual DOM, tracks state through a signals runtime, and
-hydrates server-rendered markup on the client. A Roots component is a contract and a rendered element
-tree, and no component lowers today (`AGENTS.md`, "no component lowers").
-
-The decided position is in [CHARTER.md](../CHARTER.md): §2 makes Mzizi Roots the component model and
-names Dioxus "a compatible third-party rendering target", one of the two frontend paths ("pure Rust end
-to end"), and §4's Phase 1 renders `mzizi-ui` "through a compatible third-party engine (Dioxus today)".
-So under the charter Dioxus is a path a Roots component may be rendered through, not only a comparison.
-
-The owner's brief for this RFC cites registry #506 for a position of server render plus attach, not a
-client framework. This repository does not read the registry (Repo boundaries), so that is cited, not
-verified. The site repository's rule is no UI framework in the browser ([`mzizi-site`](https://github.com/mzizi-dev/mzizi-site)
-`AGENTS.md`), which is a rule for that site, not for every Mzizi page. The "avoids" in §7.4 are
-therefore a proposal for the server-render path only, and they do not remove Dioxus as a rendering
-target, which only a charter amendment could do (§14 Q15).
-
-### 7.2 Cost centres (the project's design)
-
-- **Virtual-DOM diffing.** Building a tree and comparing it with the last one on each state change:
-  allocation and comparison per update.
-- **The signals runtime.** Subscribers, dependency tracking and invalidation, per signal.
-- **Hydration.** The client walks server-rendered markup to attach handlers, which costs on load
-  and carries the runtime that does it.
-- **The payload.** The WebAssembly or JavaScript a page loads before it is interactive.
-
-Each is to be cited to Dioxus's pinned source before a change depends on it (§1).
-
-### 7.3 Measured here
-
-Nothing. [`benchmarks/arms/dioxus`](../benchmarks/arms/dioxus/) is a benchmark arm for how well a
-model writes a task, and its own workspace root, excluded from the repository's workspace. It is not
-a performance arm. This RFC does not measure Dioxus. A page's payload size would be the first
-measurement, and it is deferred (§10).
-
-### 7.4 What Mzizi adopts and avoids
-
-**Adopts:** static rendering of a component to HTML at build time, with the client doing nothing it
-does not have to. The Roots model is already close: a rendered tree is data.
-
-**Avoids, on the server-render path only (§7.1):** a client-side diff engine, a signals runtime in the
-page, and hydration as a required step. The charter's Dioxus rendering target is unchanged.
-
-### 7.5 The change that follows
-
-- **PC-7, none in this repository.** The render path for Roots components lives in the registry and
-  its crates, which this repository does not build (Repo boundaries). The RFC names it and changes
-  nothing here. Gate, when it is proposed: the crates' own tests and the site's rendered-content gate.
+The section keeps its number so that §8 to §15 keep theirs. `PC-7`, which named the render path, is
+withdrawn: that work belongs to the registry and its crates, which this repository does not build (Repo
+boundaries, [AGENTS.md](../AGENTS.md)). [`benchmarks/arms/dioxus`](../benchmarks/arms/dioxus/) stays what
+it was, a benchmark arm for how well a model writes a task, and this RFC changes nothing there.
 
 ---
 
@@ -590,8 +555,7 @@ only in the pull request that changes the toolchain (§14 Q4).
 
 **The gate for each change in §3 to §8:** PC-1 by M4 (size) and the perf suite's correctness; PC-2 by
 a cache test and M10 on the timing machine; PC-3 by M9 and `mzprobe verify`; PC-4 by M7 and the
-generated tests; PC-5 by M4 and M5; PC-6 by the `interpolate` output and M4; PC-7 is outside this
-repository.
+generated tests; PC-5 by M4 and M5; PC-6 by the `interpolate` output and M4.
 
 ---
 
@@ -667,7 +631,7 @@ printed `fib(38) is 39088169` and `checksum 88052`, as `programs/fib.expected` r
 - Native binary sizes and run times of the perf suite. The suite was not run, because it times on
   the timing machine and not on this shared one (its README says so).
 - Request latency and throughput of any service. The repository has no load driver for one.
-- Anything about tokio, mio or Dioxus in isolation, or any upstream source.
+- Anything about tokio or mio in isolation, or any upstream source.
 - `wasm-opt`, `twiggy` and a stripped build. Not installed or not run.
 - The run-time cost of the checked helpers, with or without the constant-divisor or range rules.
 
@@ -677,7 +641,7 @@ printed `fib(38) is 39088169` and `checksum 88052`, as `programs/fib.expected` r
 
 - **Rewriting rustc or LLVM.** Mzizi lowers to Rust, and the backend it has is cargo's. A development
   backend is an option in §9.3, not a rewrite of a compiler.
-- **Forking tokio, mio, Dioxus or `wasm-bindgen`.** Mzizi depends on them only as pinned crates, as it
+- **Forking tokio, mio or `wasm-bindgen`.** Mzizi depends on them only as pinned crates, as it
   does today.
 - **A claim of speed before a measurement.** The owner's "best optimal" is the direction this RFC
   works in, not a result it has.
@@ -693,11 +657,11 @@ printed `fib(38) is 39088169` and `checksum 88052`, as `programs/fib.expected` r
 
 - No speed, size or latency claim about Mzizi against any stack. The §11 numbers are one machine's, with
   their commands.
-- No statement that a cost centre in §3 to §7 dominates a real program's time. The teardowns say where
+- No statement that a cost centre in §3 to §6 dominates a real program's time. The teardowns say where
   the cost is. The measurements in §10 say how much it is, and only for the programs they name.
-- The upstream designs in §3 to §7 come from the projects' public design and are **not yet cited to pinned
+- The upstream designs in §3 to §6 come from the projects' public design and are **not yet cited to pinned
   source** (§1). Each subject's teardown owes that citation before a change depends on it.
-- The registry (#502, #506) and the site repository's rules are cited, not verified: this RFC does not read either repository.
+- The registry (#502) is cited, not verified: this RFC does not read that repository.
 - The lowered WebAssembly being smaller than the hand-written one in §6.1 is two programs on one
   machine. It is not a finding about the approach.
 
@@ -713,9 +677,9 @@ yes, on the timing machine, pinned there. Neither goes into the compiler crate, 
 
 **Q2. Panic strategy for a lowered program (PC-1).** `panic = "abort"` would change a panic on `main`'s
 thread from exit 101 to a signal, 128 plus 6. Recommendation: keep unwinding until the owner amends
-`mz run`'s exit contract (`CLAUDE.md`), and record the size effect now, so the decision has a figure.
+`mz run`'s exit contract (`AGENTS.md`), and record the size effect now, so the decision has a figure.
 
-**Q3. Attribution for any code taken from the five projects.** No code is copied in this RFC.
+**Q3. Attribution for any code taken from these projects.** No code is copied in this RFC.
 Recommendation: a future copy keeps its licence header and its commit names the upstream file and
 revision, and a `NOTICE` entry is added in the same pull request. The owner confirms the policy.
 
@@ -736,7 +700,7 @@ every run. A trap stays for a value that depends on input. This is a language de
 would need to amend.
 
 **Q8. A current-thread runtime for a service (PC-3, M9).** The change alters the `PINS` features, which
-must stay in step with B1's manifest (`CLAUDE.md`). Recommendation: approve a load driver first (M9), and
+must stay in step with B1's manifest (`AGENTS.md`). Recommendation: approve a load driver first (M9), and
 measure before the runtime changes. A driver is new code and needs the owner's approval.
 
 **Q9. The development backend (§9.3).** Options A, B and C. Recommendation: C now, B next, and A only if the
@@ -766,10 +730,8 @@ column, so a comment that moves lines changes the generated code. Recommendation
 locations stay in the generated code (and in the cache key) or move to a table, before PC-2 is
 designed further. The owner decides.
 
-**Q15. The Dioxus rendering target (§7).** The charter names Dioxus a compatible rendering target and
-Phase 1's engine; the brief's registry #506 points at server render plus attach. Recommendation: keep
-the charter's text, and treat §7.4 as a proposal for the server-render path only, unless the owner
-amends the charter. The owner decides.
+**Q15. ~~The Dioxus rendering target (§7).~~** Decided by the owner on 2026-11-04: Dioxus is no longer part
+of the Mzizi stack. §7 records it.
 
 ---
 
@@ -783,11 +745,11 @@ amends the charter. The owner decides.
 - **RFC-0012.** The harness's single operator table (§8.5) is the source a lowering rule would read.
 - **RFC-0003 §1.** The content-addressed identity that §9.2 needs for programs, which is not built.
 - **RFC-0014 §2.6.** The capability question that §5.3 and PC-4 depend on (Q11).
-- **RFC-0016 §4.4, §5.4 and Q13** (a draft in #123, design approved by the owner, nothing built). §4.5
+- **RFC-0016 §4.4, §5.4 and Q13** (a draft, design approved by the owner, nothing built). §4.5
   agrees with its Workers design (no tokio, `dispatch` as the handler). §6.3's `wasm-bindgen` avoidance
   conflicts with its `workers-rs` lowering for services (Q12), PC-4 overlaps its per-target glue (Q13),
   and PC-3 and its Q13 both change the tokio features.
-- **CHARTER.md §2 and §4.** `workers-rs` for Workers (Q12) and Dioxus as a rendering target (§7.1, Q15).
+- **CHARTER.md §2 and §4.** `workers-rs` for Workers (Q12).
   This RFC proposes no charter change.
 
 Nothing in this list is amended by this RFC.

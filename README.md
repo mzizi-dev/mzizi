@@ -142,16 +142,28 @@ Where an RFC and the code disagree, **the code is the fact** — see
 [RFC-0003](./design/RFC-0003-ir.md) §7.1 for a claim the implementation disproved and the
 narrower claim that replaced it.
 
+## Install `mz`
+
+The `mz` command is built in [mzizi-dev/mzizi-cli](https://github.com/mzizi-dev/mzizi-cli), which also carries the registry and agent commands (`mz add`, `mz floor`, `mz plan`). It uses this repository's compiler as a library. Install a released `mz` with any one of:
+
+```bash
+npx --package @nyuchi/mzizi-cli mz check ../primitives/button.mz   # npm, no install
+npm i -g @nyuchi/mzizi-cli                           # then: mz --help
+cargo install mzizi-cli --locked                     # from crates.io
+```
+
 ## Try it
+
+The commands below run the compiler's own test driver, `mz-driver`, from this repository (`compiler/src/main.rs`), which the compiler's tests use. It is the same code as the released `mz`'s language commands.
 
 ```bash
 git clone https://github.com/mzizi-dev/mzizi.git && cd mzizi/compiler
 cargo test                                                           # 634 tests; the compiler crate has zero dependencies
-cargo run --bin mz -- check ../primitives/button.mz                  # does this compile
-cargo run --bin mz -- contract ../primitives/button.mz                # does it do what it says
-cargo run --bin mz -- fix path/to/file.mz                            # apply every exact fix, then re-check
-cargo run --bin mz -- run ../examples/fib.mz                         # lower a program to Rust, build it, run it
-cargo run --bin mz -- harness definition                             # the language as an agent reads it, as JSON
+cargo run --features driver --bin mz-driver -- check ../primitives/button.mz                  # does this compile
+cargo run --features driver --bin mz-driver -- contract ../primitives/button.mz                # does it do what it says
+cargo run --features driver --bin mz-driver -- fix path/to/file.mz                            # apply every exact fix, then re-check
+cargo run --features driver --bin mz-driver -- run ../examples/fib.mz                         # lower a program to Rust, build it, run it
+cargo run --features driver --bin mz-driver -- harness definition                             # the language as an agent reads it, as JSON
 ```
 
 The compiler crate needs only a stable Rust toolchain. It has no dependencies of its own. The
@@ -176,21 +188,22 @@ mzizi/
 
 ## The RFCs
 
-| RFC                                                                            | What it settles                                                                                                                                                                                         |
-| ------------------------------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| [0001 — syntax](./design/RFC-0001-syntax.md)                                   | The nine failure modes an agent hits writing Rust UI code, and the syntax that answers each.                                                                                                            |
-| [0002 — runtime and prior art](./design/RFC-0002-runtime-and-prior-art.md)     | The design-target correction: small models, not frontier ones. Why the runtime is the product.                                                                                                          |
-| [0003 — IR](./design/RFC-0003-ir.md)                                           | The eight barriers an agent hits _reading_ a codebase, and the content-addressed IR that answers them.                                                                                                  |
-| [0004 — test topology](./design/RFC-0004-test-topology.md)                     | What testing is public vs. held-out, and the dependency rule that keeps forks working.                                                                                                                  |
-| [0006 — contracts](./design/RFC-0006-contracts.md)                             | The contract clause grammar, what `mz contract` proves, and what it can't.                                                                                                                              |
-| [0007 — gap register](./design/RFC-0007-gap-register.md)                       | What the charter's scope needs that the language and compiler lack, checked against the code, and the order to build it in. Draft.                                                                      |
-| [0008 — types, lists, records](./design/RFC-0008-types-collections-records.md) | Types, lists, records, options and `for each`, with a resolver that can say no.                                                                                                                         |
-| [0009 — comparison benchmark](./design/RFC-0009-comparison-benchmark.md)       | The arms, the task families, the best-incumbent kill criterion and the publication rules.                                                                                                               |
-| [0010 — contracts everywhere](./design/RFC-0010-contracts-everywhere.md)       | Contracts on functions, handlers, services and the standard library. Draft; nothing implemented.                                                                                                        |
-| [0012 — the language harness](./design/RFC-0012-harness.md)                    | The language harness, the spine of the language: one entry per feature, what an agent reads, the agent protocol and the plugin host. Draft; mostly design.                                              |
-| [0013 — the core language](./design/RFC-0013-core-language.md)                 | Tier 1 (C1–C10): a `program` file kind, expressions, bindings, functions, control flow, errors and `mz run`. Draft; Wave 0, C1, C4, C5 and C9 implemented.                                              |
-| [0014 — Tier 2](./design/RFC-0014-tier2.md)                                    | Tier 2 (P1–P6, the M2 goal): modules and imports, the standard library as a closed list, lowering, runnable builds, errors mapped to `.mz`, and Rust crates and companions. Draft; nothing implemented. |
-| [0015 — performance teardown](./design/RFC-0015-performance-teardown.md)       | Where the cost is in rustc, tokio, mio, the WebAssembly output and Dioxus, and what Mzizi's lowering would take from each. Draft; nothing implemented; one machine's measurements.                      |
+| RFC                                                                            | What it settles                                                                                                                                                                                                                  |
+| ------------------------------------------------------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| [0001 — syntax](./design/RFC-0001-syntax.md)                                   | The nine failure modes an agent hits writing Rust UI code, and the syntax that answers each.                                                                                                                                     |
+| [0002 — runtime and prior art](./design/RFC-0002-runtime-and-prior-art.md)     | The design-target correction: small models, not frontier ones. Why the runtime is the product.                                                                                                                                   |
+| [0003 — IR](./design/RFC-0003-ir.md)                                           | The eight barriers an agent hits _reading_ a codebase, and the content-addressed IR that answers them.                                                                                                                           |
+| [0004 — test topology](./design/RFC-0004-test-topology.md)                     | What testing is public vs. held-out, and the dependency rule that keeps forks working.                                                                                                                                           |
+| [0006 — contracts](./design/RFC-0006-contracts.md)                             | The contract clause grammar, what `mz contract` proves, and what it can't.                                                                                                                                                       |
+| [0007 — gap register](./design/RFC-0007-gap-register.md)                       | What the charter's scope needs that the language and compiler lack, checked against the code, and the order to build it in. Draft.                                                                                               |
+| [0008 — types, lists, records](./design/RFC-0008-types-collections-records.md) | Types, lists, records, options and `for each`, with a resolver that can say no.                                                                                                                                                  |
+| [0009 — comparison benchmark](./design/RFC-0009-comparison-benchmark.md)       | The arms, the task families, the best-incumbent kill criterion and the publication rules.                                                                                                                                        |
+| [0010 — contracts everywhere](./design/RFC-0010-contracts-everywhere.md)       | Contracts on functions, handlers, services and the standard library. Draft; nothing implemented.                                                                                                                                 |
+| [0012 — the language harness](./design/RFC-0012-harness.md)                    | The language harness, the spine of the language: one entry per feature, what an agent reads, the agent protocol and the plugin host. Draft; mostly design.                                                                       |
+| [0013 — the core language](./design/RFC-0013-core-language.md)                 | Tier 1 (C1–C10): a `program` file kind, expressions, bindings, functions, control flow, errors and `mz run`. Draft; Wave 0, C1, C4, C5 and C9 implemented.                                                                       |
+| [0014 — Tier 2](./design/RFC-0014-tier2.md)                                    | Tier 2 (P1–P6, the M2 goal): modules and imports, the standard library as a closed list, lowering, runnable builds, errors mapped to `.mz`, and Rust crates and companions. Draft; nothing implemented.                          |
+| [0015 — performance teardown](./design/RFC-0015-performance-teardown.md)       | Where the cost is in rustc, tokio, mio and the WebAssembly output, and what Mzizi's lowering would take from each. Draft; nothing implemented; one machine's measurements.                                                       |
+| [0016 — three deployment targets](./design/RFC-0016-three-targets.md)          | Workers, containers and bare metal: the three targets, the proposed charter amendment, the lowering each needs, connectivity across Cloudflare and Fly, regions as deployment configuration, and CI. Draft; nothing implemented. |
 
 RFC-0005 is reserved (`mzizi-dev/agent-tools#76`, private — not linked, since a link to a
 private repo 404s for anyone without access) but not yet written. RFC-0011 is claimed by the

@@ -526,6 +526,35 @@ fn the_int_minimum_is_read_under_a_unary_minus_and_nowhere_else() {
     }
 }
 
+/// Decimal literals allow leading zeroes; their magnitude, not their spelling,
+/// determines whether the signed minimum is representable.
+#[test]
+fn a_zero_prefixed_int_minimum_folds_and_runs_without_widening_the_unsigned_range() {
+    clean(&wrap("print(-09223372036854775808)"));
+    for body in [
+        "print(09223372036854775808)",
+        "print(-09223372036854775809)",
+        "let x = 1\nprint(x -09223372036854775808)",
+        "print(-09223372036854775808.abs())",
+        "print(- -09223372036854775808)",
+    ] {
+        one(&wrap(body), "MZ0103");
+    }
+    let src = wrap(
+        "print(-09223372036854775808)\nprint(-0009223372036854775808 + 1)\nprint(\"{-09223372036854775808}\")",
+    );
+    let main = main_rs(&src);
+    assert!(main.contains("i64::MIN"), "{main}");
+    let Some((stdout, stderr, status)) = run_program("zero_prefixed_minimum.mz", &src) else {
+        return;
+    };
+    assert_eq!(status, Some(0), "{stderr}");
+    assert_eq!(
+        stdout,
+        "-9223372036854775808\n-9223372036854775807\n-9223372036854775808\n"
+    );
+}
+
 /// The minimum lowers to `i64::MIN`, a `match` on it is an arm of that path, and `mz run`
 /// prints it, with the trap on the next `int` operation that overflows.
 #[test]
@@ -595,7 +624,7 @@ fn mz_run(args: &[&str]) -> Option<std::process::Output> {
         return None;
     }
     Some(
-        Command::new(env!("CARGO_BIN_EXE_mz"))
+        Command::new(env!("CARGO_BIN_EXE_mz-driver"))
             .args(args)
             .output()
             .expect("mz runs"),

@@ -118,10 +118,18 @@ pub struct Stats {
 
 impl Stats {
     pub fn defect_rate(&self) -> Option<f64> {
-        (self.scored > 0).then(|| self.defective as f64 / self.scored as f64)
+        if self.scored > 0 {
+            Some(self.defective as f64 / self.scored as f64)
+        } else {
+            None
+        }
     }
     pub fn clean_rate(&self) -> Option<f64> {
-        (self.n > 0).then(|| self.clean as f64 / self.n as f64)
+        if self.n > 0 {
+            Some(self.clean as f64 / self.n as f64)
+        } else {
+            None
+        }
     }
 }
 
