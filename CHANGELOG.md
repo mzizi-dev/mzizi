@@ -19,7 +19,7 @@ carry no pull request number.
 
 ### Changed — CHARTER.md §1 says what `mz build` lowers (#46)
 
-- **`CHARTER.md` §1, "What Mzizi is":** the paragraph's last sentence, "It emits no Rust yet.", is replaced, because `mz build` has lowered a `service` to Rust since the backend slice. Docs only: no code changed, and "That is the design and the goal, not the state" is untouched. Contributed by @Ggboykxz (#130).
+- **`CHARTER.md` §1, "What Mzizi is":** the paragraph's last sentence, "It emits no Rust yet.", is replaced, because `mz build` lowers a `service` to Rust, and `mz build` and `mz run` lower a `program`. Docs only: no code changed, and "That is the design and the goal, not the state" is untouched. Contributed by @Ggboykxz (#130).
 
 ### Fixed — a `match` in a service handler is one `MZ0410`, as in a view (#65)
 
