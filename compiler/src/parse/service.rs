@@ -488,9 +488,13 @@ impl Parser {
         stack: &mut Vec<Open>,
         records: &[String],
     ) -> (Vec<Stmt>, Span, bool) {
+        let skipped = self.skipped.len();
         let (body, stop) = self.statements(stack, records);
+        // A `match` skipped in here is already `MZ0410`, and its arms may be where the path
+        // responds, so the handler does not count as closed for `MZ0804`.
+        let whole = self.skipped.len() == skipped;
         match stop {
-            Stop::End(span) => (body, span, !self.unwinding),
+            Stop::End(span) => (body, span, whole && !self.unwinding),
             Stop::Abrupt(span) => (body, span, false),
             Stop::Else => unreachable!("`else` outside a `when` is handled in `statements`"),
         }
@@ -535,6 +539,11 @@ impl Parser {
                 Tok::Keyword("when") => {
                     self.bump();
                     out.push(self.parse_when(stack, records, span));
+                }
+                Tok::Keyword("match") => {
+                    // One `MZ0410` for the whole block, as in a view (#65): the arms are
+                    // skipped, so the handler does not read them and nothing cascades.
+                    self.skip_match(span);
                 }
                 Tok::Ident(w)
                     if w == "if"
