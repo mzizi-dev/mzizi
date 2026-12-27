@@ -970,6 +970,54 @@ fn real_driver_checks_builds_and_runs_an_imported_module_from_path() {
     assert!(rejected.stdout.is_empty());
 }
 
+#[cfg(feature = "driver")]
+#[test]
+fn project_human_check_and_agent_report_the_same_exact_sibling_repairs() {
+    let d = Fixture::new();
+    d.write(
+        "entry.mz",
+        "program entry\n import lib\n fn main\n end fn main\nend program entry\n",
+    );
+    let source = "module lib\n record thing\n   public field x: int\n end\n fn bad\n   import missing\n   public let x = 1\n end fn bad\nend module lib\n";
+    d.write("lib.mz", source);
+    let call = |args: &[&str]| {
+        std::process::Command::new(env!("CARGO_BIN_EXE_mz-driver"))
+            .args(args)
+            .arg(d.path("entry.mz"))
+            .output()
+            .unwrap()
+    };
+    let human = call(&["check"]);
+    assert_eq!(human.status.code(), Some(1));
+    let human = String::from_utf8(human.stdout).unwrap();
+    assert_eq!(human.matches("fix (Exact): \"\"").count(), 2, "{human}");
+    assert!(human.contains("lib.mz:3:4: error [MZ1006]"), "{human}");
+    assert!(human.contains("lib.mz:7:4: error [MZ1006]"), "{human}");
+
+    let agent = call(&["check", "--agent"]);
+    assert_eq!(agent.status.code(), Some(1));
+    assert!(agent.stderr.is_empty());
+    let agent = String::from_utf8(agent.stdout).unwrap();
+    assert_eq!(
+        agent.matches("\"confidence\":\"exact\"").count(),
+        2,
+        "{agent}"
+    );
+    assert!(agent.contains("\"exact_fixable\":2"), "{agent}");
+    for line in [3, 7] {
+        assert!(
+            agent.lines().any(|d| {
+                d.contains("\"file\":\"lib.mz\"")
+                    && d.contains(&format!("\"span\":[{line},4,"))
+                    && d.contains("\"code\":\"MZ1006\"")
+                    && d.contains("\"replace\":\"\",\"confidence\":\"exact\"")
+            }),
+            "{agent}"
+        );
+    }
+    assert_eq!(fs::read_to_string(d.path("lib.mz")).unwrap(), source);
+}
+
 #[test]
 fn nested_import_and_public_member_are_typed_source_errors() {
     use mzizi_lang_compiler::{
