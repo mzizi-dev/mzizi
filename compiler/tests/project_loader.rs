@@ -1007,7 +1007,7 @@ fn nested_import_and_public_member_are_typed_source_errors() {
 
 #[test]
 fn project_markers_map_real_rustc_lowering_error_and_keep_code_semantics() {
-    use mzizi_lang_compiler::run::{build, lower_project, project_error_origin};
+    use mzizi_lang_compiler::run::{RunError, build, lower_project, project_error_origin};
     let d = Fixture::new();
     d.write(
         "app.mz",
@@ -1039,6 +1039,16 @@ fn project_markers_map_real_rustc_lowering_error_and_keep_code_semantics() {
         Some(("geo.mz".into(), 3, 2))
     );
     assert!(project_error_origin(&package, "error\n --> /tmp/not-owned.rs:1:1").is_none());
+    assert_eq!(
+        project_error_origin(
+            &package,
+            &format!(
+                "error: test\n --> /tmp/not-owned.rs:1:1\n --> src/geo.rs:0:1\n --> src\\geo.rs:{generated_line}:1"
+            )
+        ),
+        Some(("geo.mz".into(), 3, 2))
+    );
+    assert!(project_error_origin(&package, "error\n --> ../src/geo.rs:1:1").is_none());
     let out = d.path("fault-package");
     // Write the genuine package then inject an error in the generated code;
     // never change compiler production lowering or add a feature flag.
@@ -1047,12 +1057,24 @@ fn project_markers_map_real_rustc_lowering_error_and_keep_code_semantics() {
     let code = std::fs::read_to_string(&source).unwrap();
     let mut bad = code.lines().map(str::to_string).collect::<Vec<_>>();
     bad[marker + 1] = "    return missing_test_symbol;".into();
-    std::fs::write(source, bad.join("\n")).unwrap();
+    std::fs::write(&source, bad.join("\n")).unwrap();
     let error = build(&package, &out, false).unwrap_err();
     assert!(
         !error.to_string().contains('\u{1b}'),
         "captured Cargo diagnostics must never carry ANSI escapes"
     );
+    assert_eq!(
+        project_error_origin(&package, &error.to_string()),
+        Some(("geo.mz".into(), 3, 2)),
+        "{error}"
+    );
+
+    // Syntax diagnostics need not have an error code. A sibling's generated
+    // path is sufficient to classify this as a lowering fault, not Cargo I/O.
+    bad[marker + 1] = "    return @;".into();
+    std::fs::write(&source, bad.join("\n")).unwrap();
+    let error = build(&package, &out, false).unwrap_err();
+    assert!(matches!(&error, RunError::Build(_)), "{error}");
     assert_eq!(
         project_error_origin(&package, &error.to_string()),
         Some(("geo.mz".into(), 3, 2)),

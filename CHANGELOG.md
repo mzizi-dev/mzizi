@@ -17,6 +17,14 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Fixed — project Rust diagnostic origins (#110)
+
+`mz run` recognises unnumbered Rust syntax errors in generated sibling modules
+as lowering faults (`MZ0990`). Source-marker lookup skips unusable locations and
+recognises Windows separators, still matching only files in the generated
+package. Regression tests cover mixed locations and a real injected syntax
+error. Single-file diagnostic mapping and typed Rust interop remain incomplete.
+
 ### Added — Tier 2 source-project loader foundation (#110)
 
 The first Wave 1 component loads an entry and its flat sibling import closure,
