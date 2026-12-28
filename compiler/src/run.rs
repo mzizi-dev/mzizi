@@ -1094,22 +1094,9 @@ pub fn write(pkg: &Package, dir: &Path) -> Result<(), RunError> {
 /// Resolve the first rustc arrow against the exact generated package bytes.
 /// Never opens a rustc-supplied path; only package-owned generated files match.
 pub fn project_error_origin(pkg: &Package, error: &str) -> Option<(String, u32, u32)> {
-    for line in error.lines() {
-        let Some(location) = line.trim().strip_prefix("--> ") else {
-            continue;
-        };
-        let mut parts = location.rsplitn(3, ':');
-        let _column: usize = parts.next()?.parse().ok()?;
-        let generated_line: usize = parts.next()?.parse().ok()?;
-        let path = parts.next()?;
-        let (_, content) = pkg.files.iter().find(|(name, _)| name == path)?;
-        if generated_line == 0 {
-            return None;
-        }
+    error.lines().find_map(|line| {
+        let (content, generated_line) = generated_location(pkg, line)?;
         let lines: Vec<_> = content.lines().collect();
-        if generated_line > lines.len() {
-            return None;
-        }
         let marker = lines[..generated_line]
             .iter()
             .rev()
@@ -1117,9 +1104,24 @@ pub fn project_error_origin(pkg: &Package, error: &str) -> Option<(String, u32, 
         let mut source = marker.rsplitn(3, ':');
         let col = source.next()?.parse().ok()?;
         let line = source.next()?.parse().ok()?;
-        return Some((source.next()?.to_owned(), line, col));
-    }
-    None
+        Some((source.next()?.to_owned(), line, col))
+    })
+}
+
+// Match only Rust files emitted by this package. Rustc may print Windows
+// separators; normalize them without opening a filesystem path.
+fn generated_location<'a>(pkg: &'a Package, line: &str) -> Option<(&'a str, usize)> {
+    let location = line.trim().strip_prefix("--> ")?;
+    let mut parts = location.rsplitn(3, ':');
+    let column: usize = parts.next()?.parse().ok()?;
+    let generated_line: usize = parts.next()?.parse().ok()?;
+    let path = parts.next()?.replace('\\', "/");
+    let (_, content) = pkg
+        .files
+        .iter()
+        .find(|(name, _)| name == &path && name.ends_with(".rs"))?;
+    (column > 0 && generated_line > 0 && generated_line <= content.lines().count())
+        .then_some((content.as_str(), generated_line))
 }
 
 /// `cargo build --offline --quiet` in `dir`, into `dir/target`. Returns the binary's path.
@@ -1144,9 +1146,14 @@ pub fn build(pkg: &Package, dir: &Path, release: bool) -> Result<PathBuf, RunErr
         .map_err(|e| RunError::Cargo(format!("cannot run `cargo`: {e}")))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr);
-        // Only `rustc` rejecting `src/main.rs` is the lowering's fault. Anything else (a
-        // toolchain without edition 2024, a full disk) is the environment's.
-        let rejected = stderr.contains("error[E") || stderr.contains("src/main.rs:");
+        // A coded rustc error or a location in generated Rust is a lowering
+        // fault, including unnumbered syntax errors in a sibling module.
+        // Unrelated Cargo failures (old toolchain, full disk) are environmental.
+        let rejected = stderr.contains("error[E")
+            || stderr.contains("src/main.rs:")
+            || stderr
+                .lines()
+                .any(|line| generated_location(pkg, line).is_some());
         let first = stderr
             .lines()
             .skip_while(|l| !l.starts_with("error"))
