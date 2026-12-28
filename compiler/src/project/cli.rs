@@ -30,12 +30,14 @@ pub fn project_command(
             return ExitCode::from(2);
         }
     };
+    // Render both interfaces from the same protocol diagnostics. Some typed
+    // project issues synthesize a repair only when converted to a Diagnostic.
+    let diagnostics: Vec<_> = inspection
+        .issues
+        .iter()
+        .map(|issue| issue.diagnostic())
+        .collect();
     if agent {
-        let diagnostics: Vec<_> = inspection
-            .issues
-            .iter()
-            .map(|issue| issue.diagnostic())
-            .collect();
         let errors = diagnostics
             .iter()
             .filter(|d| d.severity == crate::diagnostic::Severity::Error)
@@ -72,29 +74,18 @@ pub fn project_command(
     } else {
         Box::new(std::io::stdout())
     };
-    for issue in &inspection.issues {
-        let span = issue.span();
-        let kind = if issue.is_error() { "error" } else { "warning" };
-        if let Some(code) = issue.code() {
-            let _ = writeln!(
-                stream,
-                "{}:{}:{}: {kind} [{code}] {}",
-                issue.file(),
-                span.start_line,
-                span.start_col,
-                issue.message()
-            );
+    for d in &diagnostics {
+        let kind = if d.severity == crate::diagnostic::Severity::Error {
+            "error"
         } else {
-            let _ = writeln!(
-                stream,
-                "{}:{}:{}: {kind} {}",
-                issue.file(),
-                span.start_line,
-                span.start_col,
-                issue.message()
-            );
-        }
-        if let Some(fix) = issue.fix() {
+            "warning"
+        };
+        let _ = writeln!(
+            stream,
+            "{}:{}:{}: {kind} [{}] {}",
+            d.file, d.span.start_line, d.span.start_col, d.code, d.say
+        );
+        if let Some(fix) = &d.fix {
             let _ = writeln!(stream, "    fix ({:?}): {:?}", fix.confidence, fix.replace);
         }
     }

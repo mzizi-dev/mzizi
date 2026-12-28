@@ -63,6 +63,13 @@ repair semantics, typed interop and a compiler release for the public `mz`
 remain open. `LANGUAGE-TRACKER.md` P1 and P5 move to 🟡 and P4 gains its
 evidence; none of the three is done.
 
+### Fixed — human project diagnostics display existing exact repairs (#110)
+
+Human and agent project checks now render the same protocol diagnostics, including
+the exact MZ1006 deletion for a misplaced `public` in an imported module.
+A driver regression exercises both formats and verifies that checking never
+writes the source. Project-wide `mz fix` remains unimplemented.
+
 ### Added — RFC-0015, performance teardown, a draft (2026-10-20, Refs #117)
 
 - **`design/RFC-0015-performance-teardown.md`, a draft.** It takes the owner's request of 2026-10-20: find what makes the stacks under Mzizi slow (rustc, tokio, mio and the WebAssembly output), and say what Mzizi's lowering, its runtime, the edit-check loop and its contracts should adopt, avoid or remove. The RFC gives the method, one teardown per subject, the harness and contracts as optimisation inputs, the development loop, a measurement plan and the open questions. It is design. Nothing in it is implemented, no language construct changes, and nothing in it says Mzizi is faster or slower than any stack it names.
