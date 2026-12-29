@@ -17,7 +17,7 @@ carry no pull request number.
 
 ## [Unreleased]
 
-### Fixed — the README and the tracker say that `mz` and the compiler are released (#PRNUM)
+### Fixed — the README and the tracker say that `mz` and the compiler are released (#210)
 
 - **`README.md`** said the crate is 0.0.0 with no release. It is on crates.io, and `mz` is released from [mzizi-cli](https://github.com/mzizi-dev/mzizi-cli) (mzizi-cli#3).
 - **`LANGUAGE-TRACKER.md` T10** moves from ❌ to 🟡: `mz` installs with one command. The edition policy and the stability promise are still to be written.
