@@ -256,8 +256,8 @@ pins = ["sandbox/Cargo.toml", "sandbox/Cargo.lock"]
 
 ## Backend episodes: probe scoring
 
-A `backend` task (RFC-0009 §2.3) holds a `spec.md` and a `probes.toml`; `b1-routing` is the
-one that exists. `--family backend` hands the author `spec.md`. A clean candidate is then
+A `backend` task (RFC-0009 §2.3) holds a `spec.md` and a `probes.toml`; `b1-routing` to
+`b5-errors` are the public ones. `--family backend` hands the author `spec.md`. A clean candidate is then
 scored in process by the `mzizi-benchmark-probe` crate, the same reader of `probes.toml` that
 `mzprobe verify` uses:
 

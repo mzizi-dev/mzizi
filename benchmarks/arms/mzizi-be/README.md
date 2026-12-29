@@ -16,10 +16,10 @@ holding one `service` (RFC-0011). Nothing has run in this arm: no episode, no sc
 
 - **The runner loads the arm.** Its `arm.toml` follows the format
   [`runner/README.md`](../../runner/README.md) specifies, and the runner's tests load it.
-- **The runner does not call the probes yet.** `extractor = "none"`, so an episode's clean
-  candidate is recorded as clean but unscored, as the runner README says of any arm without
-  a scorer. Probing a candidate is one command today (above). Making it the episode's scorer
-  is runner work, alongside the `ts` and `rust` backend arms (RFC-0009 §9 step 3).
+- **The runner scores an episode with the probes.** `mzbench --family backend` starts a clean
+  candidate with `serve.sh` and sends it the task's probes, so `extractor` stays `"none"`
+  ([`runner/README.md`](../../runner/README.md), "Backend episodes: probe scoring"). It is
+  tested on B1 with this arm. The command above still probes one candidate by hand.
 - **A candidate that checks clean but does not build or start** is `start_failed` and fails
   every fact (RFC-0009 §2.3). `mz build` refuses a file with errors, and `mz check` has
   already passed it, so a build failure here would be a lowering bug.

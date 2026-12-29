@@ -308,6 +308,31 @@ fn an_other_languages_spelling_is_named_as_written() {
     assert!(d.say.contains("`int(…)`"), "{d:#?}");
 }
 
+/// `parseInt(zzz)` is two mistakes, the unbound name and JavaScript's function, and each is
+/// said once (#107 O2): the argument's own `MZ0707` does not turn the call's `MZ0962` into a
+/// second `MZ0707` that names a `parse_int` nobody wrote. `int(zzz)` stays one diagnostic,
+/// because which method it means depends on a type that is not known.
+#[test]
+fn a_foreign_conversion_of_an_unbound_name_is_still_named_as_foreign() {
+    for (written, method, default) in [
+        ("parseInt", "parse_int", "0"),
+        ("parse_int", "parse_int", "0"),
+        ("parseFloat", "parse_float", "0.0"),
+    ] {
+        let src = wrap(&format!("print({written}(zzz) otherwise {default})"));
+        let report = check(&src, "t.mz");
+        let codes: Vec<_> = report.diagnostics.iter().map(|d| d.code).collect();
+        assert_eq!(codes, ["MZ0962", "MZ0707"], "{:#?}", report.diagnostics);
+        let call = &report.diagnostics[0];
+        assert!(call.say.contains(&format!("`{written}(…)`")), "{call:#?}");
+        let fix = call.fix.as_ref().expect("a guess fix");
+        assert_eq!(fix.confidence, Confidence::Guess, "{call:#?}");
+        assert_eq!(fix.replace, format!("zzz.{method}()"), "{call:#?}");
+        assert!(report.diagnostics[1].say.contains("`zzz`"), "{report:#?}");
+    }
+    one(&wrap("print(int(zzz))"), "MZ0707");
+}
+
 /// The spellings of the option methods (`indexOf`, `substring`) get their guesses, one
 /// diagnostic each: the Mzizi form answers an option, so the spelling is not reported again
 /// at every use of its answer.

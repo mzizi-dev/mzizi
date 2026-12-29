@@ -603,6 +603,9 @@ impl Expr {
             | ExprKind::Field { .. }
             | ExprKind::Index { .. }
             | ExprKind::With { .. } => 2,
+            // `int`'s minimum is one literal written with its `-` (RFC-0013 §3.1), so it
+            // needs the parentheses a unary `-` does.
+            ExprKind::Int(v) if *v < 0 => UnOp::Neg.level(),
             _ => 1,
         }
     }
@@ -750,10 +753,9 @@ pub fn canonical(e: &Expr) -> String {
         ExprKind::Unary { op, operand } => {
             let inner = canonical(operand);
             match op {
-                // `-(-x)`: written bare, `--x` would lex as the decrement idiom.
-                UnOp::Neg
-                    if operand.level() > 3 || matches!(operand.kind, ExprKind::Unary { .. }) =>
-                {
+                // `-(-x)`: written bare, `--x` would lex as the decrement idiom. Level 3 is
+                // the other unary operators and a negative literal (`int`'s minimum).
+                UnOp::Neg if operand.level() >= UnOp::Neg.level() => {
                     format!("-({inner})")
                 }
                 UnOp::Neg => format!("-{inner}"),

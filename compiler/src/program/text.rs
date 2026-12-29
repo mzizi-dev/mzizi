@@ -162,8 +162,12 @@ impl FnCheck<'_> {
     /// text that is no number, and the methods answer `none`. The conversions are reported at
     /// the name, where the lexer's `MZ0101` for `parseInt` stands, so the two are one
     /// diagnostic (`lib.rs`), and they type as an error, so the answer is not reported again
-    /// as an option used as its value. `None` when it is none of these, so the call is
-    /// checked as any other.
+    /// as an option used as its value. An argument that is itself an error has been reported
+    /// where it stands, and `parseInt` and `parseFloat` are still not Mzizi functions, so both
+    /// are said; `int(…)` and `float(…)` also convert numbers, so without the argument's type
+    /// there is no telling which method is meant, and they stay silent
+    /// ([`Self::free_numeric`]). `None` when it is none of these, so the call is checked as
+    /// any other.
     pub(super) fn free_text(
         &mut self,
         name: &str,
@@ -172,7 +176,11 @@ impl FnCheck<'_> {
         types: &[Ty],
         at: Span,
     ) -> Option<Ty> {
-        if args.len() != 1 || types[0] != Ty::Text {
+        let [ty] = types else {
+            return None;
+        };
+        let reported = *ty == Ty::Error && matches!(name, "parse_int" | "parse_float");
+        if *ty != Ty::Text && !reported {
             return None;
         }
         let r = receiver_text(&args[0]);

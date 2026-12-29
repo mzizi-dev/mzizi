@@ -26,8 +26,10 @@ bootstrap that resamples tasks gives a 95% interval for the difference that excl
 What each run publishes is RFC-0009 §7 and RFC-0004 §4.2. This page tracks what the run
 still waits on. RFC-0009 also brings in the arms for more languages
 (TypeScript/React, Python, Go, C++ and plain-Rust backends). Since 2026-09-30 an arm is one
-file, `arms/<id>/arm.toml` ([`runner/README.md`](runner/README.md), "Arms: `arm.toml`"). Of
-the new arms, `react` and `mzizi-be` (item 5) have been added, and neither has run an episode.
+file, `arms/<id>/arm.toml` ([`runner/README.md`](runner/README.md), "Arms: `arm.toml`"). All
+of the new arms have been added: `react`, `mzizi-be`, and the five incumbent backend arms
+`rust`, `ts`, `python`, `go` and `cpp` (item 5). `react` has run in pilots 3 and 4, on public
+tasks. No backend arm has run an episode.
 
 ## The audit
 
@@ -103,7 +105,8 @@ passes only if both pass (§6.2, rule 5). In RFC-0009 §9's order:
      changed (React 19.3 to 19.2) and was re-measured: 2,691 tokens, as before.
    - **Not measured.** The guide counts come from Hugging Face `tokenizers`, not llama.cpp's
      `/tokenize`. The run's own `guide_tokens` (on every final line) is the count that goes in
-     `PLAN.md`. The React arm, like Leptos (item 4), has never run end to end.
+     `PLAN.md`. The React arm has run only in pilots 3 and 4
+     ([`results/`](results/), 2026-10-29), on public tasks. Leptos (item 4) has never run.
    - The pilots' `spec.tsx` tasks are the `ui-port` family, for development and pilot
      comparison only. The guide rebalancing also changes what a `ui-port` episode is shown, so
      a `ui-port` run after it is not pooled with the pilots.
@@ -118,17 +121,30 @@ passes only if both pass (§6.2, rule 5). In RFC-0009 §9's order:
    It is fixed before any held-out score is seen. `run.sh` records the server's context in
    `manifest.json`, and `RUN.md` states it.
 4. **The Leptos arm** runs at least once end to end. Neither pilot ran it.
-5. **The `backend` family** needs a `mzizi-be` arm, which needs the language work in
-   RFC-0009 §6.4. Until it exists that family has not passed, and so neither has Phase 0.
-   _Progress, 2026-09-30:_ the slice is designed in
-   [RFC-0011](../design/RFC-0011-handlers.md), and its front end, in-process evaluator and lowering are
-   built: `mz check` checks a `service`, `mz contract` runs it, and `mz build` lowers it to an
-   axum package that serves locally and answers HTTP. The `mzizi-be` arm exists, with a
-   probe crate (`benchmarks/probe`) and B1 as its first task, whose Mzizi and axum references
-   both hold all 59 of its facts. The runner now scores a clean backend episode with the task's probes
-   (`mzbench`, `--family backend`; a defect is a failing fact, and a candidate that never
-   listens fails every fact), tested on B1 with a known-good and a known-bad `mzizi-be`
-   candidate. B2–B5 exist as public development tasks (2026-10-29): B2 and B3 have Mzizi and axum references, B4 and B5 have only axum and Python ones, because a `service` cannot yet hold state or read a request body. Still open: the incumbent backend arms do not exist, and nothing has been measured. RFC-0011 §12 records each piece as it lands.
+5. **The `backend` family** has its parts, and no result. No backend episode has run, on any
+   arm, so the family has not passed, and neither has Phase 0.
+   - **Built.** The language slice is [RFC-0011](../design/RFC-0011-handlers.md): `mz check`
+     checks a `service`, `mz contract` runs it, and `mz build` lowers it to an axum package that
+     serves locally and answers HTTP. The `mzizi-be` arm writes one.
+   - **Built: the five incumbent arms**, [`rust`](arms/rust/README.md),
+     [`ts`](arms/ts/README.md), [`python`](arms/python/README.md), [`go`](arms/go/README.md) and
+     [`cpp`](arms/cpp/README.md). Each has an `arm.toml`, a check, a `serve.sh` and a pinned
+     sandbox, and a guide written to the family's 2,210-token budget
+     ([`prompts/BUDGET.md`](prompts/BUDGET.md)). On 2026-10-29 each arm was checked on B1 with
+     hand-written files: a good one holds all 59 facts, and two bad ones fail. That shows the
+     arms work. It measures nothing about a model.
+   - **Built: the scorer.** `mzbench --family backend` scores a clean candidate with the task's
+     probes. A defect is a failing fact, and a candidate that never listens fails every fact. It
+     is tested on B1 with a known-good and a known-bad `mzizi-be` candidate.
+   - **Built: B1 to B5**, as public development tasks, which never gate. B1, B2 and B3 have a
+     Mzizi and an axum reference.
+   - **Missing: the incumbents-only backend baseline** (RFC-0009 §9, step 4). It needs model
+     runs on the five arms, then publishing in [`results/`](results/).
+   - **Missing: Mzizi references for B4 and B5.** A `service` cannot yet hold state or read a
+     request body, so both have only axum and Python ones. Whether handler state and component
+     state are one construct is the owner's decision (RFC-0011 §13, question 1).
+   - **Missing: held-out `backend` tasks** (item 2). The gating run needs them, and it comes
+     after everything above (RFC-0009 §9, step 6).
 
 ### Not part of the run: runtime performance
 

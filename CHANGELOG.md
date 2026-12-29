@@ -17,6 +17,19 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Fixed — two diagnostics from the C6 review (#107 O2 and O5, #209)
+
+- **`parseInt(zzz)` and `parseFloat(zzz)` with an unbound `zzz` are `MZ0962`** on the call, named as written, with a `guess` fix (`zzz.parse_int()`), beside `zzz`'s own `MZ0707`. The call was a second `MZ0707`, "there is no function `parse_int`", a name nobody wrote. `int(zzz)`, `float(zzz)` and `len(zzz)` still report only the unbound name.
+- **A message or fix that quotes `int`'s minimum keeps its parentheses.** `MZ0915` on `- (-9223372036854775808)` quoted `--9223372036854775808` and now quotes `-(-9223372036854775808)`. A method on the minimum is quoted `(-9223372036854775808).abs()`. This also corrects the `exact` fix for `abs(-9223372036854775808)`, which `mz fix` applied as `-9223372036854775808.abs()`. That gave a misleading `MZ0103`; the line now reports its real fault, the overflow (`MZ0915`).
+- **Tested** in `compiler/tests/program_text.rs` and `compiler/tests/program_numbers.rs`, one test each. No code is added, and no other diagnostic changes in the existing tests.
+
+### Fixed — documents that said built things do not exist (#53, #110, #137, #209)
+
+- **`benchmarks/READINESS.md` item 5** said the incumbent backend arms do not exist. All five do (`rust`, `ts`, `python`, `go`, `cpp`). It now lists what is built and what is missing: the incumbents-only baseline, which needs model runs, Mzizi references for B4 and B5, and held-out `backend` tasks. The page also said the `react` arm had never run; it ran in pilots 3 and 4.
+- **The same drift** about B2 to B5, the arms or probe scoring is corrected in `LANGUAGE-TRACKER.md`, `README.md`, `benchmarks/runner/README.md`, `benchmarks/arms/mzizi-be/README.md`, RFC-0009 §1 and RFC-0011 §12.
+- **`LANGUAGE-TRACKER.md`:** the comparison table's modules row moves from ❌ to 🟡, to match row P1. K1 moves from ❌ to 🟡, because a `program` can import a `module`; no component has been moved into one. `design/ROADMAP.md`, RFC-0007 G2.3 and RFC-0011 §1 say the same.
+- Docs only. No backend episode has run, and nothing about Mzizi was measured.
+
 ### Fixed — project Rust diagnostic origins (#110)
 
 `mz run` recognises unnumbered Rust syntax errors in generated sibling modules

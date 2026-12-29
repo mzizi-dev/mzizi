@@ -39,21 +39,22 @@ says so.
 ## 1. The arms — _BM-1, BM-2_
 
 An **arm** is one language with one framework, a pinned toolchain, a sandbox, a checker, a
-guide and a scorer extractor. Today three exist: `mzizi`, `dioxus` and `leptos`
-(`benchmarks/arms/`, `benchmarks/runner/src/prompt.rs`). This RFC adds seven.
+guide and a scorer extractor. Three existed when this RFC was written: `mzizi`, `dioxus` and
+`leptos`. This RFC adds seven, and all ten are now in `benchmarks/arms/`. An arm that exists has
+not necessarily run: no backend arm has run an episode ([`READINESS.md`](../benchmarks/READINESS.md)).
 
-| Arm        | Family  | Language and framework                              | Pin comes from                                                     | Status                          |
-| ---------- | ------- | --------------------------------------------------- | ------------------------------------------------------------------ | ------------------------------- |
-| `mzizi`    | UI      | Mzizi                                               | this repo                                                          | exists                          |
-| `dioxus`   | UI      | Rust, Dioxus `=0.7.10`                              | `mzizi-registry`'s lockfile (`arms/dioxus/README.md`)              | exists                          |
-| `leptos`   | UI      | Rust, Leptos `=0.8.21`                              | `arms/leptos/README.md` (never ported in the registry)             | exists                          |
-| `react`    | UI      | TypeScript, React, `class-variance-authority`       | `mzizi-registry`'s lockfile at the task commit                     | new                             |
-| `mzizi-be` | backend | Mzizi                                               | this repo                                                          | exists, unscored (RFC-0011 §12) |
-| `ts`       | backend | TypeScript, Hono on Node                            | `mzizi-api` (formerly `mzizi-api-gateway`)'s lockfile at `2468b2a` | new                             |
-| `python`   | backend | Python, FastAPI with pydantic v2, served by uvicorn | exact pins, chosen when the arm lands, lockfile committed          | new                             |
-| `go`       | backend | Go, `net/http` from the standard library            | exact Go toolchain version                                         | new                             |
-| `cpp`      | backend | C++20, `cpp-httplib` + `nlohmann/json` (both MIT)   | vendored single headers, recorded in a NOTICE                      | new                             |
-| `rust`     | backend | Rust, axum on tokio, serde                          | exact pins, lockfile committed                                     | new                             |
+| Arm        | Family  | Language and framework                              | Pin comes from                                                     | Status                |
+| ---------- | ------- | --------------------------------------------------- | ------------------------------------------------------------------ | --------------------- |
+| `mzizi`    | UI      | Mzizi                                               | this repo                                                          | exists                |
+| `dioxus`   | UI      | Rust, Dioxus `=0.7.10`                              | `mzizi-registry`'s lockfile (`arms/dioxus/README.md`)              | exists                |
+| `leptos`   | UI      | Rust, Leptos `=0.8.21`                              | `arms/leptos/README.md` (never ported in the registry)             | exists                |
+| `react`    | UI      | TypeScript, React, `class-variance-authority`       | `mzizi-registry`'s lockfile at the task commit                     | exists                |
+| `mzizi-be` | backend | Mzizi                                               | this repo                                                          | exists (RFC-0011 §12) |
+| `ts`       | backend | TypeScript, Hono on Node                            | `mzizi-api` (formerly `mzizi-api-gateway`)'s lockfile at `2468b2a` | exists                |
+| `python`   | backend | Python, FastAPI with pydantic v2, served by uvicorn | exact pins, chosen when the arm lands, lockfile committed          | exists                |
+| `go`       | backend | Go, `net/http` from the standard library            | exact Go toolchain version                                         | exists                |
+| `cpp`      | backend | C++20, `cpp-httplib` + `nlohmann/json` (both MIT)   | vendored single headers, recorded in a NOTICE                      | exists                |
+| `rust`     | backend | Rust, axum on tokio, serde                          | exact pins, lockfile committed                                     | exists                |
 
 Decisions, and why:
 

@@ -89,7 +89,8 @@ Decisions, and why:
 - **A service holds its routes, and a route is an inner block.** RFC-0010 §3.2 drew `route` as a
   top-level declaration, one per file (D3). A backend task has several routes and a fallback
   that must be answered together. With one route per file, one program is several files, and
-  that needs modules and a manifest (G2.3), which do not exist and which D7 has not named. A
+  that needs modules and a manifest (G2.3), which did not exist when this was decided. RFC-0014
+  Wave 1 has since built `module` files for a `program`; a `service` still cannot import one. A
   service is one top-level declaration, so D3 holds and G2.3 is not pulled into Phase 0. When
   modules land, a route may move to its own file without changing its body.
 - **No new keywords.** `service`, `route`, `fallback`, `header`, `respond`, `query`, `json`,
@@ -442,13 +443,13 @@ Updated by each pull request that implements part of this RFC.
    `benchmarks/arms/mzizi-be/` holds the `arm.toml` (in the format `runner/README.md`
    specifies, which the runner loads), `serve.sh` (lower, build offline, serve a candidate on `$PORT`) and
    `setup.sh` (warm the cargo cache). Its guide is `benchmarks/prompts/mzizi-be-guide.md`,
-   2,210 tokens; the `backend` family has no budget until its other guides exist.
+   2,210 tokens, which is now the `backend` family's budget (`benchmarks/prompts/BUDGET.md`).
    `benchmarks/probe` (`mzprobe`) sends a task's probes and judges each fact, with 9 offline
    tests. `benchmarks/tasks/b1-routing` is B1: `spec.md`, 20 probes holding 59 facts, and two
    references, this RFC's service form and plain axum. Both hold all 59 facts, and CI's
    `lowering` job verifies that. Writing the guide found one cascade, a malformed pattern
-   leaving its `{name}`s unbound, which is fixed. Not done: the runner does not call the
-   probes, so an episode is clean but unscored; no episode has run.
+   leaving its `{name}`s unbound, which is fixed. Since 2026-10-29 the runner scores an
+   episode with the probes, and the five incumbent backend arms exist. No episode has run.
 5. **B2–B5 as public development tasks** (`benchmarks/tasks/b2-validation` to `b5-errors`).
    B2 (typed query parameters) and B3 (the routes §10 says are expressible) each have a Mzizi
    reference that `mz check` and `mz contract` accept and an axum reference, and `mzprobe verify`
