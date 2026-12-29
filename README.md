@@ -91,8 +91,8 @@ columns, `result(T, E)`, `return error(e)`, prefix `try`, a `match` on a result,
 returning a result, lowered to Rust's `Result` and `?`), its collections (RFC-0013 §9, C7: `list(T)`, `map(K, V)` and `set(K)`, bracket literals, indexing that returns an
 option read with `otherwise`, `in`, `for each` over a list, and the named folds, lowered to
 `Vec`, `BTreeMap` and `BTreeSet`), its text (RFC-0013 §10, C6: the text methods, `s[i]`, `slice`, `find`, `split`, `chars`, `parse_int` and `parse_float`, lowered to Rust), and the Phase 0 benchmark harness,
-runner, pilot tasks, a `mzizi-be` arm, the backend probe crate (`mzprobe`) and one backend
-task, B1. `compiler/src` is 33,518 lines.
+runner, pilot tasks, a `mzizi-be` arm, the backend probe crate (`mzprobe`), five
+incumbent backend arms and five backend tasks, B1 to B5 (no backend episode has run). `compiler/src` is 33,518 lines.
 
 **What contract evaluation does and doesn't do:** `mz contract <file>` evaluates a
 component's own `contract` block against its own declarations and exits 1 if an assertion

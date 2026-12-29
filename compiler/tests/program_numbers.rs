@@ -526,6 +526,36 @@ fn the_int_minimum_is_read_under_a_unary_minus_and_nowhere_else() {
     }
 }
 
+/// The minimum is one literal written with its `-`, so a message or a fix that puts an
+/// operator before it or a method after it writes the parentheses (#107 O5): `--9…` lexes as
+/// the decrement idiom, and `-9….abs()` is `MZ0103`.
+#[test]
+fn the_int_minimum_keeps_its_parentheses_in_a_message_and_a_fix() {
+    for (body, quoted) in [
+        (
+            "print(- (-9223372036854775808))",
+            "`-(-9223372036854775808)`",
+        ),
+        (
+            "print((-9223372036854775808).abs())",
+            "`(-9223372036854775808).abs()`",
+        ),
+        // A binary operator binds looser than the `-`, so it adds none.
+        (
+            "print((-9223372036854775808) - 1)",
+            "`-9223372036854775808 - 1`",
+        ),
+    ] {
+        let d = one(&wrap(body), "MZ0915");
+        assert!(d.say.contains(quoted), "{d:#?}");
+    }
+    let d = one(&wrap("print(abs(-9223372036854775808))"), "MZ0962");
+    assert_eq!(
+        d.fix.as_ref().map(|f| f.replace.as_str()),
+        Some("(-9223372036854775808).abs()")
+    );
+}
+
 /// Decimal literals allow leading zeroes; their magnitude, not their spelling,
 /// determines whether the signed minimum is representable.
 #[test]
