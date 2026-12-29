@@ -17,6 +17,12 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Fixed — the README and the tracker say that `mz` and the compiler are released (#PRNUM)
+
+- **`README.md`** said the crate is 0.0.0 with no release. It is on crates.io, and `mz` is released from [mzizi-cli](https://github.com/mzizi-dev/mzizi-cli) (mzizi-cli#3).
+- **`LANGUAGE-TRACKER.md` T10** moves from ❌ to 🟡: `mz` installs with one command. The edition policy and the stability promise are still to be written.
+- Docs only.
+
 ### Fixed — two diagnostics from the C6 review (#107 O2 and O5, #209)
 
 - **`parseInt(zzz)` and `parseFloat(zzz)` with an unbound `zzz` are `MZ0962`** on the call, named as written, with a `guess` fix (`zzz.parse_int()`), beside `zzz`'s own `MZ0707`. The call was a second `MZ0707`, "there is no function `parse_int`", a name nobody wrote. `int(zzz)`, `float(zzz)` and `len(zzz)` still report only the unbound name.

@@ -18,7 +18,7 @@ component model, the way React is JavaScript's.
 ![Rust](https://img.shields.io/badge/Rust-edition_2024-000000?style=flat-square&logo=rust&logoColor=white)
 ![Compiler dependencies](https://img.shields.io/badge/compiler_dependencies-none-informational?style=flat-square)
 
-**Crate:** `mzizi-lang-compiler` 0.0.0 (`publish = false`, no release) | **Binary:** `mz` |
+**Crate:** [`mzizi-lang-compiler`](https://crates.io/crates/mzizi-lang-compiler) | **Binary:** `mz`, released from [mzizi-cli](https://github.com/mzizi-dev/mzizi-cli) |
 **Tests:** 765 (`cargo test --workspace`) | **Phase:** 0, two pilots, kill criterion not yet run
 
 **What still has to be built:** [LANGUAGE-TRACKER.md](./LANGUAGE-TRACKER.md), the tracker of every capability Mzizi needs, against Python, Go, C++, TypeScript and Rust.
