@@ -1,28 +1,22 @@
-# Versioning policy (nyuchi/.github#80): every release to `main` is the next
-# MINOR (x.y.z -> x.(y+1).0); a MAJOR is only ever made by hand, here, with
-# workflow_dispatch and bump: major.
+# A release is started by hand, and only by hand: Actions, "Main release", Run
+# workflow, on `main`. A merge to `main` makes none (owner, 2027-01-01: work
+# lands on `main`, and a release is cut when the owner says so).
 #
-# Gated on CI: it runs after the `CI` workflow COMPLETES on `main` and only
-# tags when it succeeded, so a red `main` gets no version. The version lives
-# in tags only: nothing is committed back to `main`. The tag and release are
-# pushed with the run's GITHUB_TOKEN, as the org's trunk release does (the
-# org RELEASE_BUMP_TOKEN is not used: nothing here listens for tag pushes, so
-# a tag that starts no workflow is what we want). Copied from
-# mukoko-dev/mukoko-circles .github/workflows/main-release.yml.
+# Versioning policy (nyuchi/.github#80): a release from `main` is the next
+# MINOR (x.y.z -> x.(y+1).0) unless `bump` says otherwise. The version lives
+# in tags only: nothing is committed back to `main`. It refuses a commit that
+# the `CI` workflow has not passed on, so a red `main` gets no version. The
+# tag and release are pushed with the run's GITHUB_TOKEN, as the org's trunk
+# release does (the org RELEASE_BUMP_TOKEN is not used: nothing here listens
+# for tag pushes, so a tag that starts no workflow is what we want). Copied
+# from mukoko-dev/mukoko-circles .github/workflows/main-release.yml.
 name: Main release
 
-# zizmor flags every `workflow_run` trigger (dangerous-triggers). This one is the safe
-# shape: it runs only after CI on a `push` to `main` (the job's `if`), and checks out
-# that pushed commit, never a pull request's code, with persist-credentials: false.
-on: # zizmor: ignore[dangerous-triggers]
-  workflow_run:
-    workflows: [CI]
-    types: [completed]
-    branches: [main]
+on:
   workflow_dispatch:
     inputs:
       bump:
-        description: Override the bump (major is only ever manual).
+        description: What the release moves.
         type: choice
         options: [minor, patch, major]
         default: minor
@@ -36,22 +30,28 @@ concurrency:
 
 jobs:
   release:
-    name: Tag the next minor
-    if: >-
-      github.event_name == 'workflow_dispatch' ||
-      (github.event.workflow_run.conclusion == 'success' &&
-       github.event.workflow_run.event == 'push')
+    name: Tag the release
+    if: github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
       contents: write
+      actions: read
     steps:
-      # The checked-out commit is a push to `main` (the job's `if` rejects any other
-      # workflow_run event), so it is trusted code, not a pull request's.
-      # nosemgrep: yaml.github-actions.security.workflow-run-target-code-checkout.workflow-run-target-code-checkout
+      - name: Check that CI passed on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          passed="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&event=push&status=success" --jq .total_count)"
+          if [ "$passed" -eq 0 ]; then
+            echo "::error::CI has not passed on ${GITHUB_SHA}. Wait for it, or fix it, and run this again."
+            exit 1
+          fi
+
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1  # v7.0.1
         with:
-          ref: ${{ github.event.workflow_run.head_sha || github.sha }}
+          ref: ${{ github.sha }}
           persist-credentials: false
           # The previous release tag and CHANGELOG.md at that tag are needed for the notes.
           fetch-depth: 0
@@ -62,8 +62,8 @@ jobs:
         uses: nyuchi/.github/.github/actions/next-version@32eabdb685947bd040ad8141b5fa3d8cc2e83725  # main, 2026-10-19
         with:
           channel: main
-          bump: ${{ inputs.bump || '' }}
-          manual: ${{ github.event_name == 'workflow_dispatch' }}
+          bump: ${{ inputs.bump }}
+          manual: true
 
       - name: Push the tag and release
         env:

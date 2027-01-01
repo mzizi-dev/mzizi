@@ -28,6 +28,10 @@ what 32 of version 5's 96 parts need.
 - **`primitives/confirm_bar.mz`** imports `alert` and `button`, and its contract draws them. It named them with no line before, and nothing could build it. As with any file that imports, checking its text alone is now `MZ1002`.
 - **The compiler as a library:** `project::component_part`, `render::tree_with` and `contract::evaluate_with` are new, and `Project::component` is now `Project::components`, by file.
 
+### Changed — a merge to `main` no longer makes a release (#153)
+
+- **`.github/workflows/main-release.yml`** ran after every merge and tagged the next minor. It now runs only when someone starts it, and refuses a commit that CI has not passed on. The owner's rule, 2027-01-01: work lands on `main`, and a release is cut when the owner says so. `AGENTS.md`, "Changelog", says how one is started.
+
 ### Fixed — a lowered component left text unescaped when it had a prop called `given` (#153)
 
 - A component with an enum prop called `given` lowered so that its text props were written into the markup as they came: a label could hold a tag. It was in 0.38.0 only, which was never published as a crate or in `mz`. The renderer was always right. `compiler/tests/component_lowering.rs` now draws such a component both ways.

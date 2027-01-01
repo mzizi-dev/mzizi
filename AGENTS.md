@@ -205,6 +205,10 @@ configuration included. Only two are let through: one labelled `no-changelog` (a
 explicit call that there is nothing to record) and a Dependabot version bump. The job is not
 a required check in branch protection.
 
+**A merge to `main` makes no release.** Releases, version 5's included, are started by hand when the
+owner says so: GitHub, Actions, "Main release", Run workflow on `main` (`main-release.yml`; owner,
+2027-01-01). The crate is a second step by hand, `publish-compiler.yml`.
+
 **Release notes come from these entries.** When a release to `main` is tagged
 (`main-release.yml`), its GitHub release notes are every `CHANGELOG.md` entry added since the
 previous `main` release, under its heading (`.github/scripts/release_notes.py`), followed by
