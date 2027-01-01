@@ -28,7 +28,7 @@ with a checked URL rule nor a deletion was done.
 | `progress`    | int value                | The indicator's offset is integer arithmetic in the view (tracker U11)             |
 | `skeleton`    | none                     | A placeholder; its sizing `class` waits on pass-through attributes (tracker U3)    |
 | `spinner`     | size, `use motion`       | The capability declaration in practice                                             |
-| `confirm_bar` | composition              | Uses `button` and `alert` **with no import line** — see below                      |
+| `confirm_bar` | composition              | Made of `alert` and `button`, each brought in by one `import` line — see below     |
 
 ## Do we use crates? Three tiers, and the answer differs per tier
 
@@ -68,20 +68,24 @@ project** — the registry model, not a linked dependency. Four reasons, in orde
 Candle, `workers-rs`, and anything else from the Rust ecosystem come in as normal crates,
 at the runtime boundary. The escape hatch stays open; it is just not the default path.
 
-## No import lines, and why that is possible
+## One import line, and then the name
 
-`confirm_bar` uses `button` and `alert` without a single import statement. That is not
-sloppiness — it follows from two facts:
+`confirm_bar` is made of `alert` and `button`:
 
-- **The namespace is flat and names are globally unique.** The existing corpus already
-  enforces one component, one name. So a bare `button` in a view is unambiguous.
-- **Resolution is by hash, recorded outside the source.** Which `button` a component got
-  is pinned in the project manifest, not written into the file. The source says _what_, the
-  manifest says _which_.
+```mz
+component confirm_bar
+  import alert
+  import button
+```
 
-The result is that every import line in every component — pure ceremony carrying no
-decision (RFC-0001's FM-6) — simply does not exist. `use` in Mzizi is reserved for
-capabilities (`use motion`), which _is_ a decision, and one worth reading.
+After that, `button` in the view is that component: its attributes are its props, checked against
+their types, and `button.button_variant.ghost` is its variant
+([RFC-0017](../design/RFC-0017-render.md) §3.2, the owner's decision of 2027-01-01). Until then the
+name alone was used, with no line, and nothing could check it.
+
+The line holds a name and no more. The namespace is flat and one component has one name, so there is
+no path to write, and which version of `button` a project has is not the source's to say. `use` stays
+reserved for capabilities (`use motion`).
 
 ## What contracts buy here
 

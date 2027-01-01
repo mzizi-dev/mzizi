@@ -438,7 +438,7 @@ fn many(command: &str, dir: &str, agent: bool) -> ExitCode {
     let contract = command == "contract";
     let started = Instant::now();
     let mut all = mzizi_lang_compiler::diagnostic::CheckReport::default();
-    let mut seen_project = std::collections::BTreeSet::new();
+    let mut seen = std::collections::BTreeSet::new();
     let (mut clauses, mut failed, mut tested) = (0, 0, None::<usize>);
     let mut unreadable = 0;
     for file in &files {
@@ -481,12 +481,9 @@ fn many(command: &str, dir: &str, agent: bool) -> ExitCode {
             let parent = file
                 .parent()
                 .expect("directory traversal found a child path");
-            let mut diagnostics = Vec::new();
-            for mut d in found {
+            let mut diagnostics = found;
+            for d in &mut diagnostics {
                 d.file = parent.join(&d.file).to_string_lossy().into_owned();
-                if seen_project.insert(d.to_ndjson()) {
-                    diagnostics.push(d);
-                }
             }
             if !complete {
                 eprintln!("mz: {path} project check did not complete");
@@ -509,7 +506,10 @@ fn many(command: &str, dir: &str, agent: bool) -> ExitCode {
         if let Some(n) = tally.tested {
             tested = Some(tested.unwrap_or(0) + n);
         }
-        all.diagnostics.extend(report.diagnostics);
+        (all.diagnostics).extend(
+            (report.diagnostics.into_iter())
+                .filter(|d| seen.insert((d.file.clone(), d.to_ndjson()))),
+        );
     }
     // Imported diagnostics can belong to a sibling later in traversal order.
     // Preserve global deterministic path/span order and one final summary.

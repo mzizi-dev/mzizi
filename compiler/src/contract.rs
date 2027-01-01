@@ -20,6 +20,7 @@
 use crate::ast::{Component, Element, EnumDecl, Variant};
 use crate::diagnostic::{Diagnostic, Span};
 use crate::render::{self, Value};
+use crate::resolve::Imported;
 
 /// A parsed `contract` block: the assertions, in source order.
 ///
@@ -230,6 +231,15 @@ enum Verdict {
 /// `contract` block evaluates zero clauses and produces no diagnostic here — its absence
 /// is already RFC-0001 §1.6's warning, raised at parse time.
 pub fn evaluate(component: &Component, file: &str) -> (Tally, Vec<Diagnostic>) {
+    evaluate_with(component, &Imported::default(), file)
+}
+
+/// [`evaluate`], for a component with imports: a `render` clause draws the components it names.
+pub fn evaluate_with(
+    component: &Component,
+    imported: &Imported,
+    file: &str,
+) -> (Tally, Vec<Diagnostic>) {
     let mut tally = Tally::default();
     let mut diags = Vec::new();
     let Some(contract) = &component.contract else {
@@ -239,7 +249,7 @@ pub fn evaluate(component: &Component, file: &str) -> (Tally, Vec<Diagnostic>) {
     for clause in &contract.clauses {
         tally.clauses += 1;
         let written = clause.canonical();
-        match judge(component, clause) {
+        match judge(component, imported, clause) {
             Verdict::Pass => {}
             Verdict::Fail(why) => {
                 tally.failed += 1;
@@ -265,7 +275,7 @@ pub fn evaluate(component: &Component, file: &str) -> (Tally, Vec<Diagnostic>) {
     (tally, diags)
 }
 
-fn judge(component: &Component, clause: &Clause) -> Verdict {
+fn judge(component: &Component, imported: &Imported, clause: &Clause) -> Verdict {
     match (&clause.subject, &clause.predicate) {
         // `uses <component>` — composition, checked against the view tree.
         (Subject::Whole, Predicate::Composes(name)) => {
@@ -278,7 +288,7 @@ fn judge(component: &Component, clause: &Clause) -> Verdict {
         }
         // `render … <predicate>` — checked against the rendered markup (RFC-0017 §7).
         (Subject::Render { props, target }, predicate) => {
-            judge_render(component, props, target, predicate)
+            judge_render(component, imported, props, target, predicate)
         }
         (Subject::Whole, _) => {
             Verdict::Unevaluable("the component as a whole takes only `uses <name>`".to_string())
@@ -679,7 +689,12 @@ fn bracketed_pixels(class: &str, prefix: &str) -> Option<i64> {
 }
 
 /// A written prop value, read as the value of the declared prop type.
-fn render_value(component: &Component, prop: &str, written: &str) -> Result<Value, String> {
+fn render_value(
+    component: &Component,
+    imported: &Imported,
+    prop: &str,
+    written: &str,
+) -> Result<Value, String> {
     use crate::ast::TypeKind;
     let decl = component
         .props
@@ -710,7 +725,9 @@ fn render_value(component: &Component, prop: &str, written: &str) -> Result<Valu
             .and_then(|s| s.strip_suffix('"'))
             .map(|s| Value::Text(s.to_string()))
             .ok_or_else(|| format!("`{prop}` is text: write it in quotes")),
-        TypeKind::Name(n) if find_enum(component, n).is_some() => {
+        TypeKind::Name(n)
+            if find_enum(component, n).is_some() || imported.enums.iter().any(|e| e.name == *n) =>
+        {
             Ok(Value::Variant(written.to_string()))
         }
         _ => Err(format!(
@@ -722,18 +739,19 @@ fn render_value(component: &Component, prop: &str, written: &str) -> Result<Valu
 /// Evaluate a `render` clause by rendering the component and testing what comes out.
 fn judge_render(
     component: &Component,
+    imported: &Imported,
     written: &[(String, String)],
     target: &Option<String>,
     predicate: &Predicate,
 ) -> Verdict {
     let mut props = Vec::new();
     for (name, value) in written {
-        match render_value(component, name, value) {
+        match render_value(component, imported, name, value) {
             Ok(v) => props.push((name.as_str(), v)),
             Err(why) => return Verdict::Unevaluable(why),
         }
     }
-    let nodes = match render::tree(component, &props) {
+    let nodes = match render::tree_with(component, imported, &props) {
         Ok(nodes) => nodes,
         Err(e) => return Verdict::Unevaluable(format!("it does not render: {e}")),
     };

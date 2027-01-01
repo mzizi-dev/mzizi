@@ -6,6 +6,7 @@
 use std::path::{Path, PathBuf};
 
 use mzizi_lang_compiler::diagnostic::Severity;
+use mzizi_lang_compiler::project::component_report;
 use mzizi_lang_compiler::{check, check_with_ast};
 
 fn primitives_dir() -> PathBuf {
@@ -34,7 +35,13 @@ fn every_primitive() -> Vec<(String, String)> {
 #[test]
 fn every_primitive_parses_without_errors() {
     for (name, src) in every_primitive() {
-        let report = check(&src, &name);
+        let report = if src.contains("\n  import ") {
+            component_report(&primitives_dir().join(&name))
+                .expect("a primitive")
+                .1
+        } else {
+            check(&src, &name)
+        };
         let errors: Vec<String> = report
             .diagnostics
             .iter()
@@ -121,14 +128,14 @@ fn the_rules_the_corpus_kept_breaking_are_expressed_as_contract_assertions() {
 }
 
 #[test]
-fn composition_needs_no_import_line() {
-    // `confirm_bar` uses `button` and `alert` by name. The flat, uniquely-named namespace
-    // plus hash resolution in the manifest means source carries zero import ceremony — see
-    // primitives/README.md.
-    let src = read(&primitives_dir().join("confirm_bar.mz"));
-    let (component, report) = check_with_ast(&src, "confirm_bar.mz");
+fn composition_is_one_import_line_and_the_name() {
+    // `confirm_bar` imports `button` and `alert` and draws each by its name (RFC-0017 §3).
+    let path = primitives_dir().join("confirm_bar.mz");
+    let (component, report) = component_report(&path).expect("confirm_bar");
     assert_eq!(report.error_count(), 0);
     let c = component.unwrap();
+    let imports: Vec<&str> = c.imports.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(imports, ["alert", "button"]);
     // `use` is reserved for capabilities, so a composing component declares none.
     assert!(
         c.uses.is_empty(),

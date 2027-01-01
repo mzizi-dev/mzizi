@@ -53,8 +53,9 @@ Decisions, each with the failure it removes:
    `html` module uses. The tree holds unescaped values, so interpolation cannot double-escape, and
    there is no node that serialises unescaped (§5 adds the one explicit exception, later).
 5. **Void elements** (`img`, `input`) have no closing tag and no children.
-6. **Refusals.** Composing another component and an event prop given a value return
-   `RenderError::Unsupported` naming the tracker row. Partial output is worse than none.
+6. **Refusals.** An event prop given a value returns `RenderError::Unsupported` naming the tracker
+   row, and a word that is neither in the table nor an imported component returns
+   `RenderError::UnknownElement`. Partial output is worse than none.
 7. **An address is checked.** An `href`, `src`, `action`, `formaction` or `poster` whose value is
    not written out in the view came from somewhere else, and is left out unless it is relative, or
    `http`, `https`, `mailto` or `tel`, with a host and no `user@` in a web address and no space or
@@ -77,11 +78,12 @@ item 10 for the forms the tracker's C-rows already cover (bool, int, text, enums
 module (RFC-0014 §1) are supplied and checked the same way (`Value::Float`, `Record`, `List`,
 `Content`), and a path may read through several of them (`screen.tiers`, `tier.at.label`).
 
-## 3. Children and slots (U2) — content built, the call site not
+## 3. Children and slots, and one component inside another (U2) — built
 
-A component needs to take content from its caller (`card`, `alert`, the shell components). **Built
-(#153):** the `content` prop below and its placement by name, in the checker, the renderer and the
-lowering. **Not built:** the `.mz` call site, which waits for §8's Q2.
+A component needs to take content from its caller (`card`, `alert`, the shell components), and to be
+made of others. Both are built (#153), in the checker, the renderer and the lowering.
+
+### 3.1 Content
 
 ```mz
 component card
@@ -103,8 +105,88 @@ a view that names a `content` prop places it; this reuses the existing "a bare w
 rule, resolved against the props before the element table, so a prop can never be shadowed by a tag
 or the reverse: the prop's name wins over a tag's. The unnamed form is a prop called `children`. Because
 `slot = "…"` already means the `data-slot` attribute, named slots are `content` props, not a second
-word. A caller supplies content as a node list in the library API; a `.mz` call-site syntax for
-composition is a separate decision (§8, Q2), since `uses button` composition is not rendered today.
+word. A caller supplies content as a node list in the library API, and as markup to a lowered
+component.
+
+### 3.2 One component inside another
+
+The owner's decision (§8, Q2): **one `import` line brings a component in, and its name draws it.**
+
+```mz
+component confirm_bar
+  import alert
+  import button
+
+  prop message: text
+  prop cancel_label: text = "Cancel"
+  prop on_cancel: event(none)
+
+  view
+    row
+      slot = "confirm-bar"
+      alert
+        title = "Please confirm"
+        message = message
+      end
+      button
+        variant = button.button_variant.ghost
+        label = cancel_label
+        on_tap = on_cancel
+      end
+    end
+  end
+
+end component confirm_bar
+```
+
+- **`import button`** reads `button.mz` beside the file, which holds `component button`. It is the
+  line a module takes (RFC-0014 §1): flat, no cycle (`MZ1003`), and only another component may
+  import a component (`MZ1007`). An imported component's name wins over an element word, so after
+  `import button` a `button` is the component. A `content` prop may not have an import's name
+  (`MZ0704`).
+- **Attributes are its props**, and nothing else is: a name that is not a prop is `MZ0708`, with the
+  nearest one. A prop takes a value of its own type; an `option(T)` also takes a `T` or `none`; an
+  event takes an event of the same payload or a `fn`. Anything else is `MZ0711`, and an option read
+  where a value is needed is `MZ0710`. Conditions work as on any attribute (§6), and one that gives
+  nothing leaves the prop at its default. A prop that has no default and is not given is `MZ0717`.
+  Attributes an app adds to a part (`class`, `id`, `aria_*`) wait for §4.
+- **Its enums and records are public**, and are named in full: `button.button_variant.ghost`, as a
+  module's are. The short form has an `exact` fix. They may be the types of the importer's own
+  props: `prop tone: chip.chip_tone = calm`. A column that names a variant of another enum is read
+  only by the component that declares it.
+- **What is inside it is its content.** A component with one `content` prop takes what is written
+  inside it. One with several takes blocks named after them, and nothing outside one:
+
+  ```mz
+  frame
+    title = name
+    foot = foot                ## this component's own content, given on
+    top
+      heading
+        text = name
+      end
+    end
+    main
+      for each row in rows
+        key = row.name
+        …
+      end
+    end
+  end
+  ```
+
+  Inside one that has no `content` prop, anything is `MZ0718`, and so is every other misplacement.
+
+- **Its events are left out of the markup**, as `tap` is (U4).
+
+| Code     | Level | What                                                                                                  |
+| -------- | ----- | ----------------------------------------------------------------------------------------------------- |
+| `MZ0717` | error | a prop another component needs is left out, may be left out, or is given twice                        |
+| `MZ0718` | error | something inside another component that it has no place for, or a module's name written as an element |
+
+Each component is checked once, before those that draw it, and what is wrong in one is reported in
+its own file. The name is the whole of the link: which version of `button.mz` a project holds is the
+registry's business, as it is for a module.
 
 ## 4. Pass-through attributes (U3) — designed, not built
 
@@ -187,29 +269,29 @@ render [with <prop> = <value> …] [of <attr>] <predicate>
 ## 8. Open questions for the owner
 
 **Q1 is accepted** (owner, recorded on #153, comment 6703585202, 2026-11-07): the closed
-element-to-tag table of §1.1 stands. **Q2 is not decided**, so children and slots at the call site
-(§3, U2) wait for the owner.
+element-to-tag table of §1.1 stands. **Q2 is decided** (owner, 2027-01-01, for #153): a component uses
+another **by its name**, after one `import` line. §3.2 is what that became.
 
 - **Q1.** Is the closed element table (§1.1) the right shape, or should an element word carry its tag
   in the component (a `tag = "section"` attribute)? The table keeps generation from picking an
   unlisted tag; it costs one table edit per new word.
-- **Q2.** Call-site syntax for composing one component inside another (`uses button` is read today
-  but not rendered).
+- **Q2.** Answered, above: call-site syntax for composing one component inside another.
 - **Q3.** Answered by U10: `separator` reproduces the registry's `role` rule.
 
 ## 9. Waves
 
-| Wave | Adds                                                                                 | Tracker    | State                                                                                 |
-| ---- | ------------------------------------------------------------------------------------ | ---------- | ------------------------------------------------------------------------------------- |
-| 0    | Element tree, serialiser, escaping, typed props, `when`/`else`, the closed tag table | U1, U9     | built, `compiler/tests/render.rs`                                                     |
-| 1    | Render-backed contract clauses                                                       | U7         | built, `compiler/tests/contracts.rs`                                                  |
-| 1c   | Conditional attributes (`value when c else value`)                                   | U10        | built, `primitives/separator.mz`                                                      |
-| 1b   | Integer arithmetic in a view string                                                  | U11        | built, `compiler/src/viewexpr.rs`, `primitives/progress.mz`                           |
-| 2    | `content` props, named placement                                                     | U2         | built, `compiler/tests/component_lowering.rs`; the call site waits for the owner (Q2) |
-| 2b   | `for each`, record, list and float props, flags, checked addresses                   | U1, U8, U9 | built, `compiler/tests/component_lowering.rs`                                         |
-| 2c   | Lowering to a Rust library (§10)                                                     | P3         | built, `compiler/src/run/component.rs`                                                |
-| 3    | `attrs` pass-through with an allow list                                              | U3         | designed                                                                              |
-| 4    | `raw` on `style`, from a `css` value                                                 | U5         | designed                                                                              |
+| Wave | Adds                                                                                 | Tracker    | State                                                                      |
+| ---- | ------------------------------------------------------------------------------------ | ---------- | -------------------------------------------------------------------------- |
+| 0    | Element tree, serialiser, escaping, typed props, `when`/`else`, the closed tag table | U1, U9     | built, `compiler/tests/render.rs`                                          |
+| 1    | Render-backed contract clauses                                                       | U7         | built, `compiler/tests/contracts.rs`                                       |
+| 1c   | Conditional attributes (`value when c else value`)                                   | U10        | built, `primitives/separator.mz`                                           |
+| 1b   | Integer arithmetic in a view string                                                  | U11        | built, `compiler/src/viewexpr.rs`, `primitives/progress.mz`                |
+| 2    | `content` props, named placement                                                     | U2         | built, `compiler/tests/component_lowering.rs`                              |
+| 2d   | One component inside another, by its name (§3.2)                                     | U2         | built, `compiler/tests/component_lowering.rs`, `primitives/confirm_bar.mz` |
+| 2b   | `for each`, record, list and float props, flags, checked addresses                   | U1, U8, U9 | built, `compiler/tests/component_lowering.rs`                              |
+| 2c   | Lowering to a Rust library (§10)                                                     | P3         | built, `compiler/src/run/component.rs`                                     |
+| 3    | `attrs` pass-through with an allow list                                              | U3         | designed                                                                   |
+| 4    | `raw` on `style`, from a `css` value                                                 | U5         | designed                                                                   |
 
 ## 10. Lowering a component
 
@@ -245,14 +327,17 @@ public fn html(given: props): text
 - A `content` prop is a `markup` record with one field, `html`. What it holds is placed as it is, so
   only what a lowered component or the app's own drawing returned belongs in it.
 - A module the component imports is lowered beside it, and its types are the ones the app passes.
+- A component it imports is lowered beside it the same way, once, however many draw it. Where the view
+  names one, the module makes its `props` record and adds what its `html` returns; content written
+  inside it is drawn first, into a `markup` record of its own.
 
 **Names.** A prop, a field or a variant may be called what a program's word or built-in is called:
 `prop error: text` is the field `error`, and `list` may be a variant. Where a parameter cannot have a
 prop's name, `defaults` calls it `<name>_given`, and every private name of the module gives way to
 the component's.
 
-**Refused, with the line, and exit 1:** a view that holds another component (§8, Q2); a type or a
-variant named like one of the module's public names (`props`, `markup`, `html`, `defaults`); a
+**Refused, with the line, and exit 1:** an element word that is neither in the table nor imported; a
+type, a variant or an import named like one of the module's public names (`props`, `markup`, `html`, `defaults`); a
 variant that is a word a program reads first (`and`, `or`, `try`, `let`, …); and a prop called `self`. **Left out without a word, as the renderer
 leaves them out:** event wires (`tap`, `change`) and a component's `fn`s (U4). A component library is
 markup: what answers a tap is still written in the app.

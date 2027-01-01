@@ -225,7 +225,7 @@ fn every_trigger_reports_its_code_with_a_declared_fix_kind() {
             untriggered.push(c.code);
             continue;
         };
-        let report = if c.code.starts_with("MZ100") {
+        let report = if c.code.starts_with("MZ100") || matches!(c.code, "MZ0717" | "MZ0718") {
             let root = std::env::temp_dir().join(format!(
                 "mz-harness-project-{}-{}",
                 std::process::id(),
@@ -236,6 +236,11 @@ fn every_trigger_reports_its_code_with_a_declared_fix_kind() {
             std::fs::write(
                 root.join("lib.mz"),
                 "module lib\n fn hidden: int\n return 1\n end fn hidden\nend module lib\n",
+            )
+            .unwrap();
+            std::fs::write(
+                root.join("part.mz"),
+                "component part\n  prop label: text\n  view\n    row\n      text = label\n    end\n  end\nend component part\n",
             )
             .unwrap();
             std::fs::write(

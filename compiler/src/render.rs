@@ -25,7 +25,7 @@ use std::fmt;
 
 use crate::ast::{Attr, Component, Element, EnumDecl, PropDecl};
 use crate::numbers::mz_float_text;
-use crate::resolve::{Imported, Tables, Ty, tables};
+use crate::resolve::{Imported, Part as Composed, Tables, Ty, tables};
 
 /// One node of an element tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -316,10 +316,21 @@ pub fn render(component: &Component, props: &[(&str, Value)]) -> Result<String, 
 
 /// Evaluate a component's view with the given prop values to an element tree.
 pub fn tree(component: &Component, props: &[(&str, Value)]) -> Result<Vec<Node>, RenderError> {
-    let types = tables(component, &Imported::default());
+    tree_with(component, &Imported::default(), props)
+}
+
+/// [`tree`], for a component with imports: an element that is an imported component is that
+/// component, drawn with the attributes as its props.
+pub fn tree_with(
+    component: &Component,
+    imported: &Imported,
+    props: &[(&str, Value)],
+) -> Result<Vec<Node>, RenderError> {
+    let types = tables(component, imported);
     let mut env = Env {
+        values: bind(component, imported, &types, props)?,
         c: component,
-        values: bind(component, &types, props)?,
+        imported,
         types,
     };
     let mut out = Vec::new();
@@ -333,6 +344,7 @@ pub fn tree(component: &Component, props: &[(&str, Value)]) -> Result<Vec<Node>,
 /// its type and value.
 struct Env<'a> {
     c: &'a Component,
+    imported: &'a Imported,
     types: Tables,
     values: Vec<(String, Ty, Value)>,
 }
@@ -351,13 +363,14 @@ fn describe(v: &Value) -> String {
     }
 }
 
-fn find_enum<'a>(c: &'a Component, name: &str) -> Option<&'a EnumDecl> {
-    c.enums.iter().find(|e| e.name == name)
+fn find_enum<'a>(c: &'a Component, imported: &'a Imported, name: &str) -> Option<&'a EnumDecl> {
+    (c.enums.iter().chain(&imported.enums)).find(|e| e.name == name)
 }
 
 /// Check one supplied value against a declared type.
 fn check_value(
     c: &Component,
+    imported: &Imported,
     types: &Tables,
     prop: &PropDecl,
     ty: &Ty,
@@ -370,7 +383,7 @@ fn check_value(
     };
     match (ty, v) {
         (Ty::Option(_), Value::None) => Ok(()),
-        (Ty::Option(inner), _) => check_value(c, types, prop, inner, v),
+        (Ty::Option(inner), _) => check_value(c, imported, types, prop, inner, v),
         (Ty::Bool, Value::Bool(_))
         | (Ty::Int, Value::Int(_))
         | (Ty::Float, Value::Float(_))
@@ -378,7 +391,7 @@ fn check_value(
         | (Ty::Content, Value::Content(_)) => Ok(()),
         (Ty::List(inner), Value::List(items)) => items
             .iter()
-            .try_for_each(|item| check_value(c, types, prop, inner, item)),
+            .try_for_each(|item| check_value(c, imported, types, prop, inner, item)),
         (Ty::Record(name), Value::Record(given)) => {
             let fields = types.records.get(name).ok_or_else(wrong)?;
             if given.len() != fields.len() {
@@ -386,10 +399,10 @@ fn check_value(
             }
             fields.iter().try_for_each(|(field, ty)| {
                 let (_, v) = given.iter().find(|(n, _)| n == field).ok_or_else(wrong)?;
-                check_value(c, types, prop, ty, v)
+                check_value(c, imported, types, prop, ty, v)
             })
         }
-        (Ty::Enum(name), Value::Variant(variant)) => match find_enum(c, name) {
+        (Ty::Enum(name), Value::Variant(variant)) => match find_enum(c, imported, name) {
             Some(decl) if decl.variants.iter().any(|x| &x.name == variant) => Ok(()),
             _ => Err(RenderError::UnknownVariant {
                 prop: prop.name.clone(),
@@ -428,6 +441,7 @@ fn parse_default(prop: &PropDecl, ty: &Ty, written: &str) -> Result<Value, Rende
 
 fn bind(
     c: &Component,
+    imported: &Imported,
     types: &Tables,
     supplied: &[(&str, Value)],
 ) -> Result<Vec<(String, Ty, Value)>, RenderError> {
@@ -458,7 +472,7 @@ fn bind(
             (None, None, Ty::Content) => Value::Content(Vec::new()),
             (None, None, _) => return Err(RenderError::MissingProp(prop.name.clone())),
         };
-        check_value(c, types, prop, &ty, &value)?;
+        check_value(c, imported, types, prop, &ty, &value)?;
         env.push((prop.name.clone(), ty, value));
     }
     Ok(env)
@@ -470,26 +484,31 @@ fn lookup(env: &Env, path: &str) -> Result<(Ty, Value), RenderError> {
     let unresolved = || RenderError::Unresolved(path.to_string());
     let segments: Vec<&str> = path.split('.').collect();
     let head = segments[0];
-    let (mut ty, mut value, mut next) =
-        if let Some((_, ty, v)) = env.values.iter().rev().find(|(n, _, _)| n == head) {
-            (ty.clone(), v.clone(), 1)
-        } else if let (Some(e), Some(variant)) = (find_enum(env.c, head), segments.get(1)) {
-            let variant = Value::Variant((*variant).to_string());
-            (Ty::Enum(e.name.clone()), variant, 2)
-        } else if let Some(e) = env
-            .c
-            .enums
-            .iter()
-            .find(|e| e.variants.iter().any(|v| v.name == head))
-        {
-            (
-                Ty::Enum(e.name.clone()),
-                Value::Variant(head.to_string()),
-                1,
-            )
-        } else {
-            return Err(unresolved());
-        };
+    let (mut ty, mut value, mut next) = if let Some((_, ty, v)) =
+        env.values.iter().rev().find(|(n, _, _)| n == head)
+    {
+        (ty.clone(), v.clone(), 1)
+    } else if let (Some(e), Some(variant)) = (find_enum(env.c, env.imported, head), segments.get(1))
+    {
+        let variant = Value::Variant((*variant).to_string());
+        (Ty::Enum(e.name.clone()), variant, 2)
+    } else if let Some(e) = env.imported.enum_at(&segments) {
+        let variant = Value::Variant(segments[2].to_string());
+        (Ty::Enum(e.name.clone()), variant, 3)
+    } else if let Some(e) = env
+        .c
+        .enums
+        .iter()
+        .find(|e| e.variants.iter().any(|v| v.name == head))
+    {
+        (
+            Ty::Enum(e.name.clone()),
+            Value::Variant(head.to_string()),
+            1,
+        )
+    } else {
+        return Err(unresolved());
+    };
     while next < segments.len() {
         let member = segments[next];
         while let Ty::Option(inner) = ty {
@@ -515,7 +534,7 @@ fn lookup(env: &Env, path: &str) -> Result<(Ty, Value), RenderError> {
                     .columns
                     .get(&(name.clone(), member.to_string()))
                     .ok_or_else(unresolved)?;
-                let written = find_enum(env.c, name)
+                let written = find_enum(env.c, env.imported, name)
                     .and_then(|d| d.variants.iter().find(|v| &v.name == variant))
                     .and_then(|v| v.columns.iter().find(|(n, _)| n == member))
                     .map(|(_, written)| written.as_str())
@@ -717,6 +736,10 @@ fn element(env: &mut Env, el: &Element, out: &mut Vec<Node>) -> Result<(), Rende
         return Ok(());
     }
     let word = el.tag.as_str();
+    if let Some(part) = env.imported.parts.get(word) {
+        out.extend(draw(env, el, part)?);
+        return Ok(());
+    }
     let tag = tag_for(word).ok_or_else(|| RenderError::UnknownElement(word.to_string()))?;
     let mut attrs = Vec::new();
     let mut children = Vec::new();
@@ -761,6 +784,65 @@ fn element(env: &mut Env, el: &Element, out: &mut Vec<Node>) -> Result<(), Rende
         children,
     });
     Ok(())
+}
+
+/// Another component, drawn where this one names it (RFC-0017 §3).
+fn draw(env: &mut Env, el: &Element, part: &Composed) -> Result<Vec<Node>, RenderError> {
+    let mut props = Vec::new();
+    for attr in &el.attrs {
+        let Some((prop, ty)) = part.props.iter().find(|(p, _)| p.name == attr.name) else {
+            return Err(RenderError::UnknownProp(attr.name.clone()));
+        };
+        // A wired event is not markup.
+        if matches!(ty, Ty::Event(_)) {
+            continue;
+        }
+        if let Some(attr) = chosen(env, attr)? {
+            props.push((prop.name.as_str(), given(env, attr, ty)?));
+        }
+    }
+    let slots = part.slots();
+    let filled: Vec<(&str, &[Element])> = match slots.as_slice() {
+        _ if el.children.is_empty() => Vec::new(),
+        [only] => vec![(only, &el.children)],
+        _ => (el.children.iter())
+            .filter(|c| c.tag != "nothing")
+            .map(|c| (c.tag.as_str(), c.children.as_slice()))
+            .collect(),
+    };
+    for (slot, children) in filled {
+        let mut nodes = Vec::new();
+        for child in children {
+            element(env, child, &mut nodes)?;
+        }
+        props.push((slot, Value::Content(nodes)));
+    }
+    tree_with(&part.component, &part.imported, &props)
+}
+
+/// The value an attribute gives a prop of type `ty`.
+fn given(env: &Env, attr: &Attr, ty: &Ty) -> Result<Value, RenderError> {
+    let v = attr.value.as_str();
+    let ty = match ty {
+        Ty::Option(inner) => inner,
+        other => other,
+    };
+    Ok(match v {
+        "none" | "nothing" if *ty == Ty::Content => Value::Content(Vec::new()),
+        "none" | "nothing" => Value::None,
+        "true" => Value::Bool(true),
+        "false" => Value::Bool(false),
+        _ if v.starts_with('"') => Value::Text(attr_value(env, attr)?.unwrap_or_default()),
+        _ if crate::resolve::is_number(v) => {
+            let unread = || RenderError::Unresolved(v.to_string());
+            if *ty == Ty::Float {
+                Value::Float(v.parse().map_err(|_| unread())?)
+            } else {
+                Value::Int(v.parse().map_err(|_| unread())?)
+            }
+        }
+        _ => lookup(env, v)?.1,
+    })
 }
 
 /// Whether a value is a string with nothing worked out in it, so the component's author wrote

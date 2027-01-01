@@ -17,6 +17,22 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Added — one component draws another, by its name (#153)
+
+The owner's answer to [RFC-0017](./design/RFC-0017-render.md)'s second open question (2027-01-01), and
+what 32 of version 5's 96 parts need.
+
+- **`import button`** under a component's first line brings in `component button` from the file beside it, and `button` in the view draws it (§3.2). Its attributes are that component's props, each checked against its type; its enums and records are `button.<name>`; what is written inside it fills its `content` prop, or, when it has several, blocks named after them do.
+- It holds in `mz check`, `mz fix`, in `render` clauses under `mz contract`, and in `mz build --lib`, which lowers each component once beside the one that draws it. Checking a folder reports each diagnostic once, however many files reach it.
+- **New codes:** `MZ0717`, a prop another component needs; `MZ0718`, something inside one that it has no place for. `MZ0502` now says to import the component it cannot check.
+- **`primitives/confirm_bar.mz`** imports `alert` and `button`, and its contract draws them. It named them with no line before, and nothing could build it. As with any file that imports, checking its text alone is now `MZ1002`.
+- **The compiler as a library:** `project::component_part`, `render::tree_with` and `contract::evaluate_with` are new, and `Project::component` is now `Project::components`, by file.
+
+### Fixed — a lowered component left text unescaped when it had a prop called `given` (#153)
+
+- A component with an enum prop called `given` lowered so that its text props were written into the markup as they came: a label could hold a tag. It was in 0.38.0 only, which was never published as a crate or in `mz`. The renderer was always right. `compiler/tests/component_lowering.rs` now draws such a component both ways.
+- A `for each` binding compared with an enum's variants in a conditional attribute passed `mz check` and failed `mz build` with `MZ0936`, which is advice a view cannot take. A number literal as small as `0.00000001`, as a prop's default, failed it with `MZ0914`.
+
 ### Added — a component lowers to Rust, and the ticket card is written in Mzizi (#153)
 
 The language work that version 5's 96 parts need, in the order they need it

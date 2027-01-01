@@ -19,6 +19,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
+use std::sync::Arc;
 
 use crate::ast::{Attr, Component, Element, EnumDecl, PropDecl, TypeExpr, TypeKind};
 use crate::diagnostic::{Confidence, Diagnostic, Severity, Span};
@@ -111,18 +112,124 @@ const ALIASES: &[(&str, &str)] = &[
     ("double", "float"),
 ];
 
-/// What a component's imports give it: the public types of the modules it names, and of the
-/// modules those name, each by its qualified name (`registration.screen`).
+/// What a component's imports give it: the public types of the modules and components it names,
+/// and of those they name, each by its qualified name (`registration.screen`), and the
+/// components it can draw.
 #[derive(Debug, Default)]
 pub struct Imported {
-    /// The modules this component imports itself. Only these can be named in it.
+    /// The modules and components this component imports itself. Only these can be named in it.
     pub modules: BTreeSet<String>,
+    /// The components among them, which its view draws by name (RFC-0017 §3).
+    pub parts: BTreeMap<String, Arc<Part>>,
     /// Public enums, named `module.enum`.
     pub enums: Vec<EnumDecl>,
     /// Public records, named `module.record`, with their fields' types.
     pub records: BTreeMap<String, Vec<(String, Ty)>>,
-    /// Types that exist and are not public, for the message that says so.
+    /// Types, and columns of an imported component, that exist and are not public, for the
+    /// message that says so.
     pub private: BTreeSet<String>,
+}
+
+/// A component that another one draws: it, what it imports, and the props its caller gives.
+#[derive(Debug)]
+pub struct Part {
+    /// The component, which has no errors.
+    pub component: Component,
+    /// What it imports itself.
+    pub imported: Imported,
+    /// Its props in declaration order, with their types as a caller names them.
+    pub props: Vec<(PropDecl, Ty)>,
+}
+
+impl Part {
+    /// A checked component, as something to draw.
+    pub fn new(component: Component, imported: Imported) -> Self {
+        let types = tables(&component, &imported).props;
+        let props = (component.props.iter())
+            .filter_map(|p| Some((p.clone(), qualified(types.get(&p.name)?, &component.name))))
+            .collect();
+        Self {
+            component,
+            imported,
+            props,
+        }
+    }
+
+    /// The name and type of each prop that is content.
+    pub fn slots(&self) -> Vec<&str> {
+        (self.props.iter())
+            .filter(|(_, ty)| *ty == Ty::Content)
+            .map(|(p, _)| p.name.as_str())
+            .collect()
+    }
+
+    /// Whether a caller must give this prop.
+    fn requires(prop: &PropDecl, ty: &Ty) -> bool {
+        prop.default.is_none()
+            && !matches!(
+                ty,
+                Ty::Option(_) | Ty::List(_) | Ty::Content | Ty::Event(_) | Ty::Unknown
+            )
+    }
+}
+
+/// A component's type as another file names it: its own `button_variant` is
+/// `button.button_variant`.
+fn qualified(ty: &Ty, of: &str) -> Ty {
+    match ty {
+        Ty::Enum(n) if !n.contains('.') => Ty::Enum(format!("{of}.{n}")),
+        Ty::Record(n) if !n.contains('.') => Ty::Record(format!("{of}.{n}")),
+        Ty::List(t) => Ty::List(Box::new(qualified(t, of))),
+        Ty::Option(t) => Ty::Option(Box::new(qualified(t, of))),
+        Ty::Event(Some(t)) => Ty::Event(Some(Box::new(qualified(t, of)))),
+        other => other.clone(),
+    }
+}
+
+impl Imported {
+    /// Add a component's enums and records, which are all public. A column that names a variant
+    /// is the component's own to read, so it is left out.
+    pub fn types_of(&mut self, part: &Part) {
+        let name = &part.component.name;
+        let types = tables(&part.component, &part.imported);
+        for e in &part.component.enums {
+            let mut e = e.clone();
+            for v in &mut e.variants {
+                v.columns.retain(|(col, _)| {
+                    let column = types.columns.get(&(e.name.clone(), col.clone()));
+                    let own = matches!(column, Some(Ty::Enum(_)));
+                    if own {
+                        self.private.insert(format!("{name}.{}.{col}", e.name));
+                    }
+                    !own
+                });
+            }
+            e.name = format!("{name}.{}", e.name);
+            self.enums.push(e);
+        }
+        for r in &part.component.records {
+            let fields = types.records.get(&r.name).into_iter().flatten();
+            self.records.insert(
+                format!("{name}.{}", r.name),
+                fields
+                    .map(|(f, ty)| (f.clone(), qualified(ty, name)))
+                    .collect(),
+            );
+        }
+    }
+
+    /// `button.button_variant.ghost`: the enum a path's first two words name, when the first
+    /// is an import.
+    pub fn enum_at(&self, segments: &[&str]) -> Option<&EnumDecl> {
+        let [module, name, _, ..] = segments else {
+            return None;
+        };
+        if !self.modules.contains(*module) {
+            return None;
+        }
+        let name = format!("{module}.{name}");
+        self.enums.iter().find(|e| e.name == name)
+    }
 }
 
 /// Every name's type, for a pass that runs after [`resolve`] found no error: the lowering
@@ -345,6 +452,12 @@ impl<'a> Resolver<'a> {
                     span,
                     format!("`{kind} {name}` reuses a built-in type's name — pick another"),
                 );
+            } else if self.imported.modules.contains(&name) {
+                self.err(
+                    "MZ0704",
+                    span,
+                    format!("`{kind} {name}` has the name of something this component imports — call it something else"),
+                );
             } else if !seen.insert(name.clone()) {
                 self.err(
                     "MZ0704",
@@ -360,6 +473,13 @@ impl<'a> Resolver<'a> {
                     "MZ0704",
                     p.span,
                     format!("`prop {}` is declared twice — delete one", p.name),
+                );
+            }
+            if self.imported.parts.contains_key(&p.name) && p.ty == "content" {
+                self.err(
+                    "MZ0704",
+                    p.span,
+                    format!("`prop {}: content` has the name of a component this one imports, and a line can place only one of them — call the prop something else", p.name),
                 );
             }
         }
@@ -657,7 +777,7 @@ impl<'a> Resolver<'a> {
             self.err(
                 "MZ0701",
                 span,
-                format!("`{name}` is a type of `module {module}`, which this component does not import: add `import {module}` under its first line"),
+                format!("`{name}` is a type of `{module}`, which this component does not import: add `import {module}` under its first line"),
             );
             return Ty::Unknown;
         }
@@ -687,7 +807,7 @@ impl<'a> Resolver<'a> {
             .collect();
         let fix = nearest(member, public.iter().map(String::as_str));
         let say = format!(
-            "`module {module}` has no public record or enum `{member}`: {}",
+            "`{module}` has no public record or enum `{member}`: {}",
             list_names(public.iter().map(String::as_str))
         );
         self.unknown(
@@ -943,6 +1063,21 @@ impl<'a> Resolver<'a> {
                     return Ty::Unknown;
                 }
                 (Ty::Enum(head.to_string()), 2)
+            } else if let Some(decl) = self.imported.enum_at(&parts) {
+                // `<import>.<enum>.<variant>`, then that variant's columns.
+                let member = parts[2];
+                if !decl.variants.iter().any(|v| v.name == member) {
+                    let fix = nearest(member, decl.variants.iter().map(|v| v.name.as_str()));
+                    let say = format!(
+                        "`{}` — `{}` has no variant `{member}`: {}",
+                        clip(value),
+                        decl.name,
+                        list_names(decl.variants.iter().map(|v| v.name.as_str()))
+                    );
+                    self.unknown("MZ0708", seg(2), say, fix.map(|(to, c)| (seg(2), to, c)));
+                    return Ty::Unknown;
+                }
+                (Ty::Enum(decl.name.clone()), 3)
             } else {
                 let owners: Vec<&EnumDecl> = self
                     .c
@@ -981,6 +1116,17 @@ impl<'a> Resolver<'a> {
                 }
                 Ty::Enum(ref e) => match self.columns.get(&(e.clone(), member.to_string())) {
                     Some(col) => col.clone(),
+                    None if self.imported.private.contains(&format!("{e}.{member}")) => {
+                        self.err(
+                            "MZ0708",
+                            seg(next),
+                            format!(
+                                "`{}` — `{member}` names a variant of another enum, and only the component that declares `{e}` can read such a column",
+                                clip(value)
+                            ),
+                        );
+                        return Ty::Unknown;
+                    }
                     None => {
                         let cols: Vec<String> = self
                             .columns
@@ -1073,25 +1219,64 @@ impl<'a> Resolver<'a> {
             );
             return Ty::Unknown;
         }
+        if self.imported.modules.contains(head) {
+            let prefix = format!("{head}.");
+            let enums: Vec<&str> = (self.imported.enums.iter())
+                .filter_map(|e| e.name.strip_prefix(&prefix))
+                .collect();
+            self.err(
+                "MZ0707",
+                head_span,
+                format!(
+                    "`{}` is not a value: `{head}` is imported, and what a view reads from it is a variant, `{head}.<enum>.<variant>` — its enums: {}",
+                    clip(value),
+                    list_names(enums.into_iter())
+                ),
+            );
+            return Ty::Unknown;
+        }
+        // `button_variant.ghost`, with `button` imported: the enum's whole name is known.
+        let owners: Vec<&str> = (self.imported.enums.iter())
+            .filter(|e| {
+                (e.name.split_once('.'))
+                    .is_some_and(|(m, n)| n == head && self.imported.modules.contains(m))
+            })
+            .map(|e| e.name.as_str())
+            .collect();
+        if parts > 1
+            && let Some(first) = owners.first()
+        {
+            let say = format!(
+                "`{head}` belongs to what this component imports — write {}",
+                owners
+                    .iter()
+                    .map(|n| format!("`{n}`"))
+                    .collect::<Vec<_>>()
+                    .join(" or ")
+            );
+            let only = owners.len() == 1;
+            let fix = only.then(|| (head_span, first.to_string(), Confidence::Exact));
+            self.unknown("MZ0707", head_span, say, fix);
+            return Ty::Unknown;
+        }
         let names = self.names_in_scope(scope);
         let fix = nearest(head, names.iter().map(String::as_str));
         if parts > 1 {
-            // Another component's enum, as `<enum>.<variant>`. It cannot be checked until
-            // modules exist (RFC-0007 G2.3), and saying so beats pretending it was. A local
-            // name that is merely close (`tones` for `tone`) does not make it an error: the
-            // reference is still valid if the enum lives elsewhere, so the local name is
-            // offered as a `guess` only.
+            // Another component's enum, which this one does not import, so it is not checked,
+            // and saying so beats pretending it was. A local name that is merely close
+            // (`tones` for `tone`) does not make it an error: the local name is offered as a
+            // `guess` only.
             let mut d = Diagnostic::warning(
                 "MZ0502",
                 &self.file,
                 head_span,
                 match &fix {
                     Some((to, _)) => format!(
-                        "`{}` names no enum in this file, so it is read as another component's — unchecked until modules land (RFC-0007 G2.3); if you meant the local `{to}`, that is a guess",
+                        "`{}` names no enum in this file, so it is read as another component's and not checked — `import` that component and write `<component>.<enum>.<variant>`; if you meant the local `{to}`, that is a guess",
                         clip(value)
                     ),
                     None => format!(
-                        "`{}` names no enum in this file, so it is read as another component's — unchecked until modules land (RFC-0007 G2.3); nothing to fix",
+                        "`{}` names no enum in this file, so it is read as another component's and not checked — `import` that component and write `<component>.<enum>.<variant>`",
                         clip(value)
                     ),
                 },
@@ -1109,7 +1294,7 @@ impl<'a> Resolver<'a> {
                 )
             }
             None => format!(
-                "`{head}` is not a prop, loop binding, fn or variant in this file; another component's variant is written `<enum>.<variant>`"
+                "`{head}` is not a prop, loop binding, fn or variant in this file; an imported component's variant is written `<component>.<enum>.<variant>`"
             ),
         };
         self.unknown(
@@ -1191,6 +1376,22 @@ impl<'a> Resolver<'a> {
             "nothing" => {}
             "when" => self.when(el, scope),
             "for" => self.for_each(el, scope),
+            word if self.imported.parts.contains_key(word)
+                && self.props.get(word) != Some(&Ty::Content) =>
+            {
+                let part = Arc::clone(&self.imported.parts[word]);
+                self.part(el, &part, scope);
+            }
+            word if self.imported.modules.contains(word)
+                && self.props.get(word) != Some(&Ty::Content)
+                && crate::render::tag_for(word).is_none() =>
+            {
+                self.err(
+                    "MZ0718",
+                    el.span,
+                    format!("`{word}` is a module, which draws nothing — only an imported component is drawn by its name"),
+                );
+            }
             _ => {
                 if self.props.get(&el.tag) == Some(&Ty::Content) && !el.attrs.is_empty() {
                     self.err(
@@ -1210,7 +1411,7 @@ impl<'a> Resolver<'a> {
                         "tap" | "change" => Use::Wire,
                         _ => Use::Attr,
                     };
-                    self.attribute(attr, use_, scope);
+                    self.attribute(attr, use_, None, scope);
                 }
                 for child in &el.children {
                     self.element(child, scope);
@@ -1223,9 +1424,11 @@ impl<'a> Resolver<'a> {
     /// each condition is `<name>`, `not <name>` or `<name> is <variant or none>`, and each
     /// later value is checked as the first is. After a link whose condition is `<path> is
     /// none`, the path holds a value: `helped_by = none when hint is none else hint`.
-    fn attribute(&mut self, attr: &Attr, use_: Use, scope: &Scope) {
+    ///
+    /// `of` is the part and the prop the attribute gives, when the element is another component.
+    fn attribute(&mut self, attr: &Attr, use_: Use, of: Option<(&str, &Ty)>, scope: &Scope) {
         if attr.guard.is_none() && attr.otherwise.is_empty() {
-            self.value(attr, use_, scope);
+            self.value_for(attr, use_, of, scope);
             return;
         }
         if use_ == Use::Wire {
@@ -1243,7 +1446,7 @@ impl<'a> Resolver<'a> {
         links.extend(attr.otherwise.iter());
         let mut scope = scope.clone();
         for link in &links {
-            self.value(link, use_, &scope);
+            self.value_for(link, use_, of, &scope);
             if let Some(words) = &link.guard {
                 self.attr_condition(words, link.span, &scope);
                 if let Some(path) = absence_test(words) {
@@ -1323,6 +1526,263 @@ impl<'a> Resolver<'a> {
                 "an attribute's `when` condition is `<name>`, `not <name>`, or `<name> is <variant or none>`"
                     .to_string(),
             ),
+        }
+    }
+
+    // -----------------------------------------------------------------------------------
+    // One component inside another (RFC-0017 §3)
+    // -----------------------------------------------------------------------------------
+
+    /// An element that is an imported component: its attributes are that component's props, and
+    /// what is inside it is that component's content.
+    fn part(&mut self, el: &Element, part: &Part, scope: &Scope) {
+        let name = &part.component.name;
+        let slots = part.slots();
+        let mut given: BTreeSet<&str> = BTreeSet::new();
+        for attr in &el.attrs {
+            if attr.name.is_empty() || !is_ident(&attr.name) {
+                continue;
+            }
+            let Some((prop, ty)) = part.props.iter().find(|(p, _)| p.name == attr.name) else {
+                let props = || part.props.iter().map(|(p, _)| p.name.as_str());
+                let close = nearest(&attr.name, props())
+                    .map_or(String::new(), |(to, _)| format!("; nearest is `{to}`"));
+                self.err(
+                    "MZ0708",
+                    attr.span,
+                    format!(
+                        "`{name}` has no prop `{}`{close} — its props: {}",
+                        attr.name,
+                        list_names(props())
+                    ),
+                );
+                continue;
+            };
+            if !given.insert(&prop.name) {
+                self.err(
+                    "MZ0717",
+                    attr.span,
+                    format!("`{}` is given to `{name}` twice — delete one", attr.name),
+                );
+                continue;
+            }
+            let use_ = if matches!(ty, Ty::Event(_)) {
+                Use::Wire
+            } else {
+                Use::Attr
+            };
+            self.attribute(attr, use_, Some((name, ty)), scope);
+            let last = attr.otherwise.last().unwrap_or(attr);
+            if last.guard.is_some() && Part::requires(prop, ty) {
+                self.err(
+                    "MZ0717",
+                    attr.span,
+                    format!(
+                        "`{name}` needs `{}: {ty}`, and this gives none when no condition holds — end it with `else <value>`",
+                        prop.name
+                    ),
+                );
+            }
+        }
+        for (prop, ty) in &part.props {
+            if Part::requires(prop, ty) && !given.contains(prop.name.as_str()) {
+                self.err(
+                    "MZ0717",
+                    el.span,
+                    format!(
+                        "`{name}` needs `{}: {ty}` — add `{} = <value>`",
+                        prop.name, prop.name
+                    ),
+                );
+            }
+        }
+        match slots.as_slice() {
+            [] => {
+                if let Some(first) = el.children.first() {
+                    self.err(
+                        "MZ0718",
+                        first.span,
+                        format!("`{name}` has no `content` prop, so nothing can be written inside it — give it attributes only"),
+                    );
+                }
+            }
+            [only] => {
+                if let Some(first) = el.children.first().filter(|_| given.contains(only)) {
+                    self.twice(first.span, name, only);
+                }
+                for child in &el.children {
+                    if child.tag == *only
+                        && self.props.get(*only) != Some(&Ty::Content)
+                        && !self.imported.parts.contains_key(*only)
+                        && crate::render::tag_for(only).is_none()
+                    {
+                        self.err(
+                            "MZ0718",
+                            child.span,
+                            format!("`{only}` is the one `content` prop of `{name}`, so what is inside `{name}` is already it — take the `{only}` line and its `end` away"),
+                        );
+                        continue;
+                    }
+                    self.element(child, scope);
+                }
+            }
+            _ => {
+                for child in &el.children {
+                    self.slot(child, name, &slots, &mut given, scope);
+                }
+            }
+        }
+    }
+
+    fn twice(&mut self, at: Span, part: &str, slot: &str) {
+        self.err(
+            "MZ0718",
+            at,
+            format!("`{slot}` is given to `{part}` twice — keep one"),
+        );
+    }
+
+    /// Inside a part with several `content` props: each child is one of them, and holds it.
+    fn slot<'s>(
+        &mut self,
+        child: &Element,
+        part: &str,
+        slots: &[&'s str],
+        given: &mut BTreeSet<&'s str>,
+        scope: &Scope,
+    ) {
+        if child.tag == "nothing" {
+            return;
+        }
+        let Some(slot) = slots.iter().find(|s| **s == child.tag) else {
+            self.err(
+                "MZ0718",
+                child.span,
+                format!(
+                    "`{part}` has more than one `content` prop, so what is inside it says which it is: {} — put `{}` inside one of them",
+                    list_names(slots.iter().copied()),
+                    child.tag
+                ),
+            );
+            return;
+        };
+        if self.props.get(*slot) == Some(&Ty::Content) {
+            // The parser read the line as this component's own content, placed here.
+            self.err(
+                "MZ0718",
+                child.span,
+                format!("`{slot}` is this component's own content — to give it to `{part}`, write `{slot} = {slot}`"),
+            );
+            return;
+        }
+        if let Some(attr) = child.attrs.first() {
+            self.err(
+                "MZ0718",
+                attr.span,
+                format!("`{slot}` is the content of `{part}`, not an element, so it has no attributes — put them on an element inside it"),
+            );
+        }
+        if !given.insert(slot) {
+            self.twice(child.span, part, slot);
+        }
+        for inner in &child.children {
+            self.element(inner, scope);
+        }
+    }
+
+    fn value_for(&mut self, attr: &Attr, use_: Use, of: Option<(&str, &Ty)>, scope: &Scope) {
+        match of {
+            None => self.value(attr, use_, scope),
+            Some((part, want)) => self.prop_value(attr, part, want, scope),
+        }
+    }
+
+    /// What an attribute gives another component's prop, which has that prop's type.
+    fn prop_value(&mut self, attr: &Attr, part: &str, want: &Ty, scope: &Scope) {
+        let v = attr.value.as_str();
+        let inner = match want {
+            Ty::Option(t) => t,
+            other => other,
+        };
+        let wrong = |got: &str| {
+            format!(
+                "`{} = {}` — `{part}` takes {want} here, and this is {got}",
+                attr.name,
+                clip(v)
+            )
+        };
+        if v.is_empty() || *want == Ty::Unknown {
+            return;
+        }
+        if v.starts_with('"') {
+            if *inner == Ty::Text {
+                self.interpolations(attr, scope);
+            } else {
+                self.err("MZ0711", attr.span, wrong("a string"));
+            }
+            return;
+        }
+        if is_number(v) {
+            let ty = if v.contains('.') { Ty::Float } else { Ty::Int };
+            if *inner != ty {
+                self.err("MZ0711", attr.span, wrong(&format!("the {ty} {v}")));
+            }
+            return;
+        }
+        if matches!(v, "true" | "false") {
+            if *inner != Ty::Bool {
+                self.err("MZ0711", attr.span, wrong("a bool"));
+            }
+            return;
+        }
+        if matches!(v, "none" | "nothing") {
+            if !matches!(want, Ty::Option(_) | Ty::Content) {
+                self.err(
+                    "MZ0711",
+                    attr.span,
+                    format!(
+                        "`{} = {v}` — `{part}` takes {want} here, which is never none",
+                        attr.name
+                    ),
+                );
+            }
+            return;
+        }
+        // `variant = button_variant.ghost`: an enum of that name, and this prop says which.
+        if let (Ty::Enum(e), Some((head, _))) = (inner, v.split_once('.'))
+            && e.split_once('.').is_some_and(|(_, n)| n == head)
+            && !self.names_in_scope(scope).iter().any(|n| n == head)
+            && !self.imported.modules.contains(head)
+        {
+            let at = attr.segments.first().copied().unwrap_or(attr.span);
+            self.err_fix(
+                "MZ0707",
+                at,
+                format!("`{head}` belongs to what this component imports — write `{e}`"),
+                (at, e.clone(), Confidence::Exact),
+            );
+            return;
+        }
+        // `variant = ghost`: the one thing it can mean, when nothing here has that name.
+        if let Ty::Enum(e) = inner
+            && !v.contains('.')
+            && !self.names_in_scope(scope).iter().any(|n| n == v)
+            && (self.find_enum(e)).is_some_and(|d| d.variants.iter().any(|x| x.name == v))
+        {
+            self.err_fix(
+                "MZ0707",
+                attr.span,
+                format!("`{v}` is a variant of `{e}` — write `{e}.{v}`"),
+                (attr.span, format!("{e}.{v}"), Confidence::Exact),
+            );
+            return;
+        }
+        let got = self.path(v, &attr.segments, attr.span, scope);
+        match (&got, want) {
+            (Ty::Unknown, _) | (Ty::Fn, Ty::Event(_)) => {}
+            _ if got == *want || got == *inner => {}
+            (Ty::Option(t), _) if **t == *want => self.unnarrowed(v, &got, attr.span),
+            _ => self.err("MZ0711", attr.span, wrong(&got.to_string())),
         }
     }
 

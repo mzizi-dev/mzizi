@@ -12,8 +12,9 @@ use std::process::{Command, Output};
 
 use mzizi_lang_compiler::ast::Component;
 use mzizi_lang_compiler::check_with_ast;
-use mzizi_lang_compiler::render::{Node, Value, render, to_html};
-use mzizi_lang_compiler::resolve::{Imported, Tables, Ty, tables};
+use mzizi_lang_compiler::project::component_part;
+use mzizi_lang_compiler::render::{Node, Value, to_html, tree_with};
+use mzizi_lang_compiler::resolve::{Part, Tables, Ty, tables};
 
 fn root() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -230,12 +231,272 @@ component names
 end component names
 "#;
 
+/// Components made of others, in the order they use each other. One is called what the lowered
+/// module calls a value of its own.
+const PARTS: [(&str, &str); 6] = [
+    (
+        "shop",
+        r#"module shop
+  public enum stock
+    plenty  say "In stock"
+    few     say "A <few> left"
+  end
+  public record product
+    field name: text
+    field stock: stock
+  end
+end module shop
+"#,
+    ),
+    (
+        "chip",
+        r#"## Every type a prop can have that is not content.
+component chip
+  import shop
+  enum chip_tone
+    calm  class "a & b"  next loud
+    loud  class "c"      next calm
+  end
+  record chip_row
+    field name: text
+    field tone: chip_tone
+  end
+  prop label: text
+  prop tone: chip_tone = calm
+  prop note: option(text)
+  prop count: int = 7
+  prop share: float = 1.5
+  prop on: bool = false
+  prop rows: list(chip_row)
+  prop product: option(shop.product)
+  prop on_pick: event(text)
+  view
+    mark
+      class = tone.class
+      next = tone.next.class
+      title = none when note is none else note
+      count = count
+      share = share
+      hidden = on
+      text = label
+      for each row in rows
+        key = row.name
+        mark
+          class = row.tone.class
+          text = row.name
+        end
+      end
+      when product is none
+        nothing
+      else
+        mark
+          text = "{product.name}: {product.stock.say}"
+        end
+      end
+    end
+  end
+end component chip
+"#,
+    ),
+    (
+        "given",
+        r#"component given
+  prop inside: content
+  view
+    section
+      inside
+      when inside is none
+        paragraph
+          text = "Empty"
+        end
+      end
+    end
+  end
+end component given
+"#,
+    ),
+    (
+        "frame",
+        r#"component frame
+  import chip
+  import given
+  prop title: text
+  prop tone: chip.chip_tone = loud
+  prop top: content
+  prop main: content
+  prop foot: content
+  view
+    row
+      chip
+        label = title
+        tone = tone
+      end
+      top
+      given
+        main
+      end
+      when foot is none
+        nothing
+      else
+        row
+          foot
+        end
+      end
+    end
+  end
+end component frame
+"#,
+    ),
+    (
+        "whole",
+        r#"## Every way one component gives another something.
+component whole
+  import chip
+  import frame
+  import given
+  import shop
+  prop name: text = "He's <here>"
+  prop note: option(text)
+  prop open: bool = true
+  prop count: int = 4
+  prop share: float = 0.25
+  prop tone: chip.chip_tone = calm
+  prop rows: list(chip.chip_row)
+  prop product: option(shop.product)
+  prop stock: shop.stock = few
+  prop foot: content
+  prop on_pick: event(text)
+  view
+    row
+      class = "x {chip.chip_tone.calm.class}"
+      tone = tone
+      frame
+        title = "{name} {stock.say} {100 - count}% {tone}"
+        tone = chip.chip_tone.calm when open else tone
+        foot = foot
+        top
+          heading
+            text = name
+          end
+          chip
+            label = "one"
+            note = note
+            on = open
+            count = count
+            share = share
+            rows = rows
+            product = product
+            on_pick = on_pick
+          end
+        end
+        main
+          for each row in rows
+            key = row.name
+            chip
+              label = row.name
+              tone = row.tone
+              note = "a \ <{row.name}>" when open
+              count = 12 when row.tone is calm else 13 when open
+              share = 2.0
+            end
+            given
+              when row.tone is loud
+                given
+                  paragraph
+                    text = "deep"
+                  end
+                end
+              end
+            end
+          end
+        end
+      end
+      chip
+        label = "gone" when note is none else note
+        note = none when open else note
+        on = false
+      end
+      given
+      end
+      given
+        inside = foot when open
+      end
+      frame
+        title = "bare"
+      end
+    end
+  end
+  contract
+    uses frame
+    render contains "one"
+    render contains "Empty"
+  end
+end component whole
+"#,
+    ),
+    (
+        "outer",
+        r#"## A type it reaches only through what it imports, and names its module has too.
+component outer
+  import frame
+  import given
+  import price
+  enum kind
+    one    class "a"
+    two    class "b"
+    three  class "c"
+  end
+  prop given: kind = one
+  prop label: text
+  prop kinds: list(kind)
+  view
+    row
+      title = label
+      tone = given
+      frame
+        title = label
+      end
+      for each row in kinds
+        key = row
+        price
+          share = 0.00000001 when row is one else 2.5 when row is two else 3.0
+        end
+        mark
+          title = "1" when row is one else "2" when row is two else "{label}"
+        end
+      end
+      given
+        when given is two
+          nothing
+        end
+      end
+    end
+  end
+end component outer
+"#,
+    ),
+];
+
+/// Drawn by `outer` only, so that what it takes is said nowhere else.
+const PRICE: (&str, &str) = (
+    "price",
+    "component price\n  prop share: float = 0.00000002\n  view\n    mark\n      share = share\n    end\n  end\nend component price\n",
+);
+
 /// A value as the Rust that makes it.
 fn rust(krate: &str, types: &Tables, ty: &Ty, v: &Value) -> String {
     let named = |name: &str| {
         name.split('_')
             .map(|w| w[..1].to_uppercase() + &w[1..])
             .collect::<String>()
+    };
+    // `chip.chip_tone` is in the crate's `chip`, beside the component's own module.
+    let typed = |name: &str| match name.split_once('.') {
+        Some((module, name)) => {
+            let (krate, _) = krate.split_once("::").expect("crate::module");
+            format!("{krate}::{module}::{}", named(name))
+        }
+        None => format!("{krate}::{}", named(name)),
     };
     match (ty, v) {
         (Ty::Option(_), Value::None) => "None".to_string(),
@@ -257,9 +518,9 @@ fn rust(krate: &str, types: &Tables, ty: &Ty, v: &Value) -> String {
                     format!("{f}: {}", rust(krate, types, ty, v))
                 })
                 .collect();
-            format!("{krate}::{} {{ {} }}", named(name), fields.join(", "))
+            format!("{} {{ {} }}", typed(name), fields.join(", "))
         }
-        (Ty::Enum(name), Value::Variant(v)) => format!("{krate}::{}::{}", named(name), named(v)),
+        (Ty::Enum(name), Value::Variant(v)) => format!("{}::{}", typed(name), named(v)),
         (Ty::Content, Value::Content(nodes)) => {
             format!("{krate}::Markup {{ html: {:?}.into() }}", to_html(nodes))
         }
@@ -355,6 +616,41 @@ fn cases() -> Vec<(&'static str, Vec<Props>)> {
     ] {
         everything.push(vec![("link", text(address)), ("image", text(address))]);
     }
+    let product = Value::Record(vec![
+        ("name".into(), text(hostile)),
+        ("stock".into(), var("few")),
+    ]);
+    let row = |name: &str, tone: &str| {
+        Value::Record(vec![
+            ("name".into(), text(name)),
+            ("tone".into(), var(tone)),
+        ])
+    };
+    let whole: Vec<Props> = vec![
+        vec![],
+        vec![
+            ("name", text(hostile)),
+            ("note", text(hostile)),
+            ("open", Value::Bool(false)),
+            ("tone", var("loud")),
+            ("share", Value::Float(1e21)),
+            (
+                "rows",
+                Value::List(vec![row("r", "calm"), row(hostile, "loud")]),
+            ),
+            ("product", product.clone()),
+        ],
+        vec![
+            ("note", text("n")),
+            (
+                "rows",
+                Value::List(vec![row("r", "calm"), row("s", "loud")]),
+            ),
+            ("product", product),
+            ("stock", var("plenty")),
+            ("foot", Value::Content(vec![Node::Text("<foot>".into())])),
+        ],
+    ];
     let named = |name: &str, nodes: &[&str], added: &[&str]| {
         let list = |xs: &[&str]| Value::List(xs.iter().map(|x| text(x)).collect());
         Value::Record(vec![
@@ -373,6 +669,21 @@ fn cases() -> Vec<(&'static str, Vec<Props>)> {
     };
     vec![
         ("everything", everything),
+        ("whole", whole),
+        (
+            "outer",
+            vec![
+                vec![("label", text(hostile))],
+                vec![
+                    ("label", text("x")),
+                    ("given", var("two")),
+                    (
+                        "kinds",
+                        Value::List(vec![var("one"), var("two"), var("three")]),
+                    ),
+                ],
+            ],
+        ),
         (
             "examples/changelog_renderer.mz",
             vec![
@@ -430,6 +741,17 @@ fn cases() -> Vec<(&'static str, Vec<Props>)> {
         (
             "primitives/card.mz",
             vec![vec![("heading", text("h")), ("body", text("b"))]],
+        ),
+        (
+            "primitives/confirm_bar.mz",
+            vec![
+                vec![("message", text(hostile))],
+                vec![
+                    ("message", text("Delete it?")),
+                    ("destructive", Value::Bool(true)),
+                    ("confirm_label", text(hostile)),
+                ],
+            ],
         ),
         (
             "primitives/input.mz",
@@ -512,7 +834,8 @@ fn app(dir: &Path, deps: &str, main: &str) -> Option<Output> {
 fn a_lowered_component_draws_what_the_renderer_draws() {
     let dir = temp("same");
     let inline = [("everything", EVERYTHING), ("names", NAMES)];
-    for (name, source) in inline {
+    let inline: Vec<(&str, &str)> = inline.into_iter().chain(PARTS).chain([PRICE]).collect();
+    for (name, source) in &inline {
         write(&dir, &format!("{name}.mz"), source);
     }
     let (mut deps, mut main) = (String::new(), String::from("fn main() {\n"));
@@ -523,11 +846,14 @@ fn a_lowered_component_draws_what_the_renderer_draws() {
         } else {
             root().join(file)
         };
-        let source = std::fs::read_to_string(&path).expect("a component");
-        let (component, report) = check_with_ast(&source, file);
+        let (part, report) = component_part(&path).expect("a file");
         assert_eq!(report.error_count(), 0, "{file}: {:#?}", report.diagnostics);
-        let c = component.expect("a component");
-        let types = tables(&c, &Imported::default());
+        let Part {
+            component: c,
+            imported,
+            ..
+        } = part.expect("a component");
+        let types = tables(&c, &imported);
         let out = build(&path, &dir.join(&c.name));
         assert!(out.status.success(), "{file}: {}", said(&out));
         let package = format!("mz-{}", c.name.replace('_', "-"));
@@ -554,7 +880,8 @@ fn a_lowered_component_draws_what_the_renderer_draws() {
                 let _ = writeln!(main, "    p.{field} = {value};");
             }
             let _ = writeln!(main, "    print!(\"{{}}\\0\", {krate}::html(&p));");
-            let html = render(&c, &props).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let html = tree_with(&c, &imported, &props).unwrap_or_else(|e| panic!("{file}: {e}"));
+            let html = to_html(&html);
             expected.push((format!("{file} {props:?}"), html));
         }
     }
@@ -739,6 +1066,263 @@ fn an_import_is_read_and_its_mistakes_are_named() {
     assert!(report.diagnostics.iter().any(|d| d.code == "MZ1002"));
 }
 
+/// One component inside another: each mistake is named once, where it is written.
+#[test]
+fn a_component_inside_another_is_checked_against_its_props() {
+    let dir = temp("parts");
+    for (name, source) in PARTS.into_iter().chain([PRICE]) {
+        write(&dir, &format!("{name}.mz"), source);
+    }
+    let with = |lines: &str, view: &str| {
+        let source = format!(
+            "component user\n  import chip\n  import frame\n  import given\n  import shop\n  prop body: content\n  prop ghost: bool\n  prop maybe: option(text)\n  prop on_x: event(none)\n{lines}  view\n    row\n      slot = \"user\"\n{view}    end\n  end\n  contract\n    slot is \"user\"\n  end\nend component user\n"
+        );
+        write(&dir, "user.mz", &source)
+    };
+    let check = |file: &Path| said(&mz(&["check", "--agent", file.to_str().expect("utf-8")]));
+    let chip = |attrs: &str| format!("      chip\n        label = \"x\"\n{attrs}      end\n");
+    let frame = |inside: &str| format!("      frame\n        title = \"x\"\n{inside}      end\n");
+    let errors = |out: &str| out.matches("\"severity\":\"error\"").count();
+
+    for (view, code, words) in [
+        (
+            chip("        lable = \"x\"\n"),
+            "MZ0708",
+            "no prop `lable`; nearest is `label`",
+        ),
+        (
+            chip("        class = \"x\"\n"),
+            "MZ0708",
+            "its props: `label`, `tone`",
+        ),
+        (
+            "      chip\n      end\n".to_string(),
+            "MZ0717",
+            "`chip` needs `label: text` — add `label = <value>`",
+        ),
+        (
+            "      chip\n        label = \"x\" when ghost\n      end\n".to_string(),
+            "MZ0717",
+            "end it with `else <value>`",
+        ),
+        (chip("        label = \"y\"\n"), "MZ0717", "twice"),
+        (
+            chip("        count = \"7\"\n"),
+            "MZ0711",
+            "takes int here, and this is a string",
+        ),
+        (
+            chip("        count = 7.5\n"),
+            "MZ0711",
+            "takes int here, and this is the float 7.5",
+        ),
+        (
+            chip("        share = 7\n"),
+            "MZ0711",
+            "takes float here, and this is the int 7",
+        ),
+        (
+            chip("        count = ghost\n"),
+            "MZ0711",
+            "takes int here, and this is bool",
+        ),
+        (chip("        on = none\n"), "MZ0711", "which is never none"),
+        (
+            chip("        note = body\n"),
+            "MZ0711",
+            "and this is content",
+        ),
+        (
+            chip("        tone = calm\n"),
+            "MZ0707",
+            "write `chip.chip_tone.calm`",
+        ),
+        (
+            chip("        tone = chip_tone.calm\n"),
+            "MZ0707",
+            "write `chip.chip_tone`",
+        ),
+        (
+            chip("        tone = chip.chip_tone.clam\n"),
+            "MZ0708",
+            "has no variant `clam`",
+        ),
+        (
+            chip("        tone = chip.tone\n"),
+            "MZ0707",
+            "its enums: `chip_tone`",
+        ),
+        (
+            chip("        tone = shop.stock.few\n"),
+            "MZ0711",
+            "takes chip.chip_tone here",
+        ),
+        (
+            chip("        on_pick = \"x\"\n"),
+            "MZ0711",
+            "this is a string",
+        ),
+        (
+            chip("        on_pick = on_x\n"),
+            "MZ0711",
+            "takes event(text) here",
+        ),
+        (
+            "      chip\n        label = maybe\n      end\n".to_string(),
+            "MZ0710",
+            "may be absent",
+        ),
+        (
+            chip("        row\n        end\n"),
+            "MZ0718",
+            "has no `content` prop",
+        ),
+        (
+            "      given\n        inside = body\n        body\n      end\n".to_string(),
+            "MZ0718",
+            "`inside` is given to `given` twice",
+        ),
+        (
+            frame("        row\n        end\n"),
+            "MZ0718",
+            "more than one `content` prop",
+        ),
+        (
+            frame("        main\n          class = \"x\"\n        end\n"),
+            "MZ0718",
+            "has no attributes",
+        ),
+        (
+            frame("        main\n        end\n        main\n        end\n"),
+            "MZ0718",
+            "twice",
+        ),
+        (
+            frame(
+                "        main\n          row\n            text = nope\n          end\n        end\n",
+            ),
+            "MZ0707",
+            "`nope`",
+        ),
+        (
+            chip("        note = \"{chip.chip_tone.calm.next.class}\"\n"),
+            "MZ0708",
+            "only the component that declares `chip.chip_tone`",
+        ),
+        (
+            "      given\n        inside\n        end\n      end\n".to_string(),
+            "MZ0718",
+            "take the `inside` line",
+        ),
+        (
+            "      shop\n      end\n".to_string(),
+            "MZ0718",
+            "is a module, which draws nothing",
+        ),
+    ] {
+        let out = check(&with("", &view));
+        assert!(
+            errors(&out) == 1 && out.contains(code) && out.contains(words),
+            "{view}: {out}"
+        );
+    }
+    let out = check(&with("  prop given: content\n", ""));
+    assert!(errors(&out) == 1 && out.contains("MZ0704"), "{out}");
+    let out = check(&with("  enum given\n    x\n  end\n", ""));
+    assert!(errors(&out) == 1 && out.contains("MZ0704"), "{out}");
+    let out = check(&with("  prop main: content\n", &frame("        main\n")));
+    assert!(out.contains("write `main = main`"), "{out}");
+
+    // An exact fix writes the whole name.
+    let user = with("", &chip("        tone = calm\n"));
+    let fixed = mz(&["fix", user.to_str().expect("utf-8")]);
+    assert!(fixed.status.success(), "{}", said(&fixed));
+    assert!(
+        std::fs::read_to_string(&user)
+            .expect("user")
+            .contains("tone = chip.chip_tone.calm\n")
+    );
+
+    // What is wrong in a component is said there, and once, whoever draws it.
+    let broken = PARTS[1].1.replace("text = label", "text = lable");
+    write(&dir, "chip.mz", &broken);
+    let out = check(&dir.join("whole.mz"));
+    assert!(
+        errors(&out) == 1 && out.contains("\"file\":\"chip.mz\"") && out.contains("lable"),
+        "{out}"
+    );
+
+    // A folder's check says it once too, though two files there draw `chip`.
+    let out = said(&mz(&["check", "--agent", dir.to_str().expect("utf-8")]));
+    assert!(errors(&out) == 1, "{out}");
+    write(&dir, "chip.mz", PARTS[1].1);
+
+    // Two imports with an enum of one name: the prop says which, and nothing else does.
+    write(
+        &dir,
+        "other.mz",
+        "component other\n  enum chip_tone\n    calm  class \"x\"\n  end\n  view\n    row\n    end\n  end\nend component other\n",
+    );
+    let user = |line: &str| {
+        write(
+            &dir,
+            "two.mz",
+            &format!(
+                "component two\n  import chip\n  import other\n  view\n    row\n{line}      chip\n        label = \"x\"\n        tone = chip_tone.loud\n      end\n    end\n  end\nend component two\n"
+            ),
+        )
+    };
+    let out = check(&user(""));
+    assert!(
+        errors(&out) == 1 && out.contains("write `chip.chip_tone`"),
+        "{out}"
+    );
+    let out = check(&user("      class = chip_tone.calm.class\n"));
+    assert!(
+        out.contains("`chip.chip_tone` or `other.chip_tone`")
+            && errors(&out) == 2
+            && out.contains("\"exact_fixable\":1"),
+        "{out}"
+    );
+
+    // A trap in what is given names that line.
+    let odd = write(
+        &dir,
+        "odd.mz",
+        "component traps\n  import chip\n  prop n: int\n  view\n    chip\n      count = 1\n      label = \"{100 / n}\"\n    end\n  end\nend component traps\n",
+    );
+    let out = build(&odd, &dir.join("odd"));
+    assert!(out.status.success(), "{}", said(&out));
+    let code = std::fs::read_to_string(dir.join("odd/src/traps.rs")).expect("traps.rs");
+    assert!(code.contains(r#"file: "odd.mz", line: 7,"#), "{code}");
+
+    // Only a component draws a component, and none draws itself.
+    let file = write(&dir, "m.mz", "module m\n  import given\nend module m\n");
+    assert!(check(&file).contains("only another component can draw it"));
+    write(
+        &dir,
+        "b.mz",
+        "component b\n  import c\n  view\n    c\n    end\n  end\nend component b\n",
+    );
+    let c = write(
+        &dir,
+        "c.mz",
+        "component c\n  import b\n  view\n    b\n    end\n  end\nend component c\n",
+    );
+    let out = check(&c);
+    assert!(
+        errors(&out) == 1 && out.contains("MZ1003") && out.contains("b -> c -> b"),
+        "{out}"
+    );
+    write(
+        &dir,
+        "b.mz",
+        "component bb\n  view\n    row\n    end\n  end\nend component bb\n",
+    );
+    let out = check(&c);
+    assert!(errors(&out) == 1 && out.contains("MZ1001"), "{out}");
+}
+
 #[test]
 fn what_does_not_lower_is_said_and_a_trap_names_the_component() {
     let dir = temp("refused");
@@ -759,11 +1343,16 @@ fn what_does_not_lower_is_said_and_a_trap_names_the_component() {
             said(&out)
         );
     }
-    let out = build(&root().join("primitives/confirm_bar.mz"), &dir.join("bar"));
+    let bar = write(
+        &dir,
+        "bar.mz",
+        "component bar\n  view\n    row\n      slot = \"bar\"\n      alert\n        title = \"x\"\n      end\n    end\n  end\nend component bar\n",
+    );
+    let out = build(&bar, &dir.join("bar"));
     assert_eq!(out.status.code(), Some(1));
     let text = said(&out);
     assert!(
-        text.contains("confirm_bar.mz:") && text.contains("`alert` has no markup of its own"),
+        text.contains("bar.mz:5:7") && text.contains("write `import alert` under"),
         "{text}"
     );
     assert!(!dir.join("bar").exists(), "nothing is written");

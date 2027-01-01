@@ -7,8 +7,10 @@
 use std::path::PathBuf;
 
 use mzizi_lang_compiler::check_with_ast;
+use mzizi_lang_compiler::diagnostic::Severity;
 use mzizi_lang_compiler::ir::{Store, lower, paths};
 use mzizi_lang_compiler::outline::outline;
+use mzizi_lang_compiler::project::component_report;
 
 fn sources() -> Vec<(String, String)> {
     let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
@@ -42,6 +44,13 @@ fn sources() -> Vec<(String, String)> {
 
 fn parsed(src: &str, name: &str) -> mzizi_lang_compiler::ast::Component {
     let (component, report) = check_with_ast(src, name);
+    // One that imports is read with the files beside it.
+    let (component, report) = if report.diagnostics.iter().any(|d| d.code == "MZ1002") {
+        let root = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
+        component_report(&root.join("../primitives").join(name)).expect("a primitive")
+    } else {
+        (component, report)
+    };
     assert_eq!(report.error_count(), 0, "{name} must parse clean");
     component.unwrap_or_else(|| panic!("{name} produced no component"))
 }
@@ -130,11 +139,11 @@ fn the_outline_of_every_primitive_reparses() {
         let component = parsed(&src, &name);
         let text = outline(&component);
         let (reparsed, report) = check_with_ast(&text, &format!("outline-of-{name}"));
-        assert_eq!(
-            report.error_count(),
-            0,
-            "{name}: outline does not parse:\n{text}"
-        );
+        // An outline keeps its imports, which a check of the text alone cannot read.
+        let errors = (report.diagnostics.iter())
+            .filter(|d| d.severity == Severity::Error && d.code != "MZ1002")
+            .count();
+        assert_eq!(errors, 0, "{name}: outline does not parse:\n{text}");
         let r = reparsed.unwrap();
         assert_eq!(r.name, component.name);
         // The interface must survive the round trip, or the outline is lossy where it

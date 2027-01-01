@@ -14,6 +14,8 @@ use std::path::PathBuf;
 use std::process::Command;
 
 use mzizi_lang_compiler::contract::Tally;
+use mzizi_lang_compiler::diagnostic::CheckReport;
+use mzizi_lang_compiler::project::component_contract;
 use mzizi_lang_compiler::{check, check_contract};
 
 fn root() -> PathBuf {
@@ -78,6 +80,15 @@ fn mutate(name: &str, from: &str, to: &str) -> String {
     mutated
 }
 
+/// A corpus file's contract, read with the files beside it when it imports.
+fn contract(name: &str, src: &str) -> (CheckReport, Tally) {
+    if src.contains("\n  import ") {
+        component_contract(std::path::Path::new(name)).expect("a corpus file")
+    } else {
+        check_contract(src, name)
+    }
+}
+
 fn failures(name: &str, src: &str) -> Vec<String> {
     let (report, _) = check_contract(src, name);
     report
@@ -91,7 +102,7 @@ fn failures(name: &str, src: &str) -> Vec<String> {
 #[test]
 fn every_corpus_contract_holds() {
     for (name, src) in corpus() {
-        let (report, tally) = check_contract(&src, &name);
+        let (report, tally) = contract(&name, &src);
         assert_eq!(
             report.error_count(),
             0,
@@ -121,7 +132,7 @@ fn every_corpus_clause_is_actually_evaluated() {
     let files = corpus();
     let count = files.len();
     for (name, src) in files {
-        let (_, tally) = check_contract(&src, &name);
+        let (_, tally) = contract(&name, &src);
         let written = src
             .lines()
             .skip_while(|l| l.trim() != "contract")
@@ -200,9 +211,8 @@ fn a_dropped_design_token_is_caught() {
 
 #[test]
 fn a_component_that_stops_composing_what_it_promised_is_caught() {
-    // `confirm_bar` exists to prove composition works with no import line. Deleting the
-    // `alert` it composes is a silent behaviour change with nothing else to catch it —
-    // there is no import to go stale and no type to complain.
+    // `confirm_bar` is made of `alert` and `button`. Deleting the `alert` it draws is a silent
+    // behaviour change that only its contract catches: an import nothing uses is no error.
     let src = source("confirm_bar.mz");
     let start = src
         .find("      when destructive")
@@ -211,7 +221,7 @@ fn a_component_that_stops_composing_what_it_promised_is_caught() {
         .find("      when not destructive")
         .expect("the default branch");
     let mutated = format!("{}{}", &src[..start], &src[end..]);
-    let branch = "      when not destructive\n        alert\n          variant = alert_variant.default\n          title = \"Please confirm\"\n          message = message\n        end\n      end\n";
+    let branch = "      when not destructive\n        alert\n          variant = alert.alert_variant.default\n          title = \"Please confirm\"\n          message = message\n        end\n      end\n";
     // A `replace` that matches nothing is a mutation that did not happen — which is how
     // this test went quiet when RFC-0008 qualified the variant. Guard it.
     assert!(
@@ -219,11 +229,28 @@ fn a_component_that_stops_composing_what_it_promised_is_caught() {
         "the branch this mutation deletes is gone — update the test"
     );
     let mutated = mutated.replace(branch, "");
-    let report = check(&mutated, "confirm_bar.mz");
-    assert_eq!(report.error_count(), 0, "{:#?}", report.diagnostics);
-    let said = failures("confirm_bar.mz", &mutated);
-    assert_eq!(said.len(), 1, "{said:?}");
-    assert!(said[0].contains("`alert`"), "{said:?}");
+    let dir = std::env::temp_dir().join(format!("mz-composed-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    for part in ["alert.mz", "button.mz"] {
+        std::fs::write(dir.join(part), source(part)).expect("write");
+    }
+    let file = dir.join("confirm_bar.mz");
+    std::fs::write(&file, &mutated).expect("write");
+    let (report, _) = component_contract(&file).expect("the mutated file");
+    std::fs::remove_dir_all(&dir).expect("temp dir");
+    let said: Vec<&str> = (report.diagnostics.iter())
+        .map(|d| d.say.as_str())
+        .collect();
+    // `uses alert`, and the three drawn clauses whose text or color is the alert's.
+    assert!(
+        said.iter()
+            .any(|s| s.contains("the view has no `alert` element")),
+        "{said:?}"
+    );
+    assert!(
+        report.diagnostics.iter().all(|d| d.code == "MZ0603"),
+        "{said:?}"
+    );
 }
 
 #[test]

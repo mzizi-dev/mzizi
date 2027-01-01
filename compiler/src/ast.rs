@@ -164,7 +164,7 @@ pub struct Emit {
 }
 
 /// A prop declaration: `prop name: type [= default]`.
-#[derive(Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct PropDecl {
     /// Prop name.
     pub name: String,
