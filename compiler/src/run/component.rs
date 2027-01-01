@@ -31,7 +31,7 @@ use crate::render::{
     Part, condition, is_address, is_flag, is_void, is_written_out, markup_attr, parts, tag_for,
     unquote,
 };
-use crate::resolve::{Imported, Tables, Ty, is_number, tables};
+use crate::resolve::{Imported, Part as Composed, Tables, Ty, is_number, tables};
 use crate::viewexpr::{self, Expr};
 
 /// A component as a module's source.
@@ -41,7 +41,7 @@ pub struct Module {
     pub source: String,
     /// For each line of it, the place in the component it came from.
     pub spans: Vec<Span>,
-    /// The modules it imports: the component's own, and those whose types it reaches.
+    /// What it imports: the component's own, and those whose types it reaches.
     pub imports: BTreeSet<String>,
 }
 
@@ -89,16 +89,20 @@ pub fn module(c: &Component, imported: &Imported) -> Result<Module, Refusal> {
         out: Vec::new(),
         depth: 1,
         at: c.name_span,
+        drawn: 0,
+        target: String::new(),
         pending: Vec::new(),
         bindings: Vec::new(),
         helpers: BTreeSet::new(),
         modules: c.imports.iter().map(|(m, _)| m.clone()).collect(),
         taken: taken(c, imported),
     };
+    w.target = w.free("out");
     for (name, span) in (c.enums.iter())
         .map(|e| (&e.name, e.variants.first().map_or(c.name_span, |v| v.span)))
         .chain(c.records.iter().map(|r| (&r.name, r.span)))
         .chain((c.enums.iter()).flat_map(|e| e.variants.iter().map(|v| (&v.name, v.span))))
+        .chain(c.imports.iter().map(|(name, span)| (name, *span)))
     {
         if OWN.contains(&name.as_str()) {
             return Err(Refusal {
@@ -177,6 +181,11 @@ struct Writer<'a> {
     depth: usize,
     /// The element or declaration being written.
     at: Span,
+    /// How many other components have been drawn so far, for names no two of them share.
+    drawn: usize,
+    /// The variable the markup being written goes to: the component's own, or the content of
+    /// another component inside it.
+    target: String,
     /// Markup not yet on a line, so a run of it is one line.
     pending: Vec<Piece>,
     /// The `for each` bindings in scope, with their types.
@@ -188,6 +197,35 @@ struct Writer<'a> {
 }
 
 type Result<T, E = Refusal> = std::result::Result<T, E>;
+
+/// A prop's value when it is left out, as the module writes it, or `None` when it cannot be.
+/// `owner` goes before the names a component's module gives itself.
+fn omitted(prop: &PropDecl, ty: &Ty, owner: &str) -> Option<String> {
+    Some(match (&prop.default, ty) {
+        (Some(written), Ty::Enum(e)) => format!("{e}.{written}"),
+        (Some(written), _) if written.starts_with('"') => {
+            format!("\"{}\"", quoted(unquote(written)))
+        }
+        (Some(written), _) => plain_number(written),
+        (None, Ty::Option(_)) => "none".to_string(),
+        (None, Ty::List(_)) => "[]".to_string(),
+        (None, Ty::Content) => format!("{owner}markup(html = \"\")"),
+        (None, _) => return None,
+    })
+}
+
+/// A literal with a very small or large number in it written out, as a program writes one: the
+/// lexer keeps `0.00000001` as `1.0e-8`.
+fn plain_number(written: &str) -> String {
+    match written.parse::<f64>() {
+        Ok(x) if written.contains('e') && is_number(written) => {
+            let digits = x.to_string();
+            let point = if digits.contains('.') { "" } else { ".0" };
+            format!("{digits}{point}")
+        }
+        _ => written.to_string(),
+    }
+}
 
 /// `value` inside a Mzizi text literal.
 fn quoted(value: &str) -> String {
@@ -225,6 +263,11 @@ impl Writer<'_> {
             name.push_str(ending);
         }
         name
+    }
+
+    /// What the module calls a `for each` binding.
+    fn bound(&self, name: &str) -> String {
+        self.free(&format!("each_{name}"))
     }
 
     fn line(&mut self, text: impl AsRef<str>) {
@@ -375,22 +418,13 @@ impl Writer<'_> {
     fn defaults(&mut self) -> Result<()> {
         let mut params = Vec::new();
         let mut fields = Vec::new();
-        let props: Vec<(String, Option<String>, Ty)> = self
-            .props()
-            .into_iter()
-            .map(|(p, ty)| (p.name.clone(), p.default.clone(), ty))
+        let props: Vec<(String, Option<String>, Ty)> = (self.props().into_iter())
+            .map(|(p, ty)| (p.name.clone(), omitted(p, &ty, ""), ty))
             .collect();
         for (name, default, ty) in props {
-            let value = match (&default, &ty) {
-                (Some(written), Ty::Enum(e)) => format!("{e}.{written}"),
-                (Some(written), _) if written.starts_with('"') => {
-                    format!("\"{}\"", quoted(unquote(written)))
-                }
-                (Some(written), _) => written.clone(),
-                (None, Ty::Option(_)) => "none".to_string(),
-                (None, Ty::List(_)) => "[]".to_string(),
-                (None, Ty::Content) => "markup(html = \"\")".to_string(),
-                (None, _) => {
+            let value = match default {
+                Some(value) => value,
+                None => {
                     let ty = self.ty(&ty)?;
                     // A prop can be called what a parameter cannot: `prop text: text`.
                     let mut param = self.free_with(&name, "_given");
@@ -422,7 +456,7 @@ impl Writer<'_> {
             self.c.name
         ));
         let given = self.free("given");
-        let out = self.free("out");
+        let out = self.target.clone();
         self.line(format!("public fn html({given}: props): text"));
         self.depth += 1;
         self.line(format!("var {out} = \"\""));
@@ -455,7 +489,7 @@ impl Writer<'_> {
         if pieces.is_empty() {
             return;
         }
-        let out = self.free("out");
+        let out = self.target.clone();
         let mut text = format!("{{{out}}}");
         for piece in pieces {
             match piece {
@@ -521,7 +555,9 @@ impl Writer<'_> {
         };
         self.find_enum(&name).is_some_and(|e| {
             e.variants.iter().all(|v| {
-                (v.columns.iter()).all(|(c, written)| c != col || !needs_escape(unquote(written)))
+                (v.columns.iter())
+                    .find(|(c, _)| c == col)
+                    .is_some_and(|(_, written)| !needs_escape(unquote(written)))
             })
         })
     }
@@ -532,10 +568,21 @@ impl Writer<'_> {
             let (col, of) = called.rsplit_once("_of_")?;
             return self.column(of, col).cloned();
         }
-        let path = (expr.strip_prefix(&format!("{}.", self.free("given"))))
-            .or_else(|| expr.strip_prefix("each_"))
-            .unwrap_or(expr);
-        self.walk(path).ok().map(|(_, ty)| ty)
+        if let Some(path) = expr.strip_prefix(&format!("{}.", self.free("given"))) {
+            return self.walk(path).ok().map(|(_, ty)| ty);
+        }
+        for (name, _) in self.bindings.iter().rev() {
+            match expr.strip_prefix(&self.bound(name)) {
+                Some(rest) if rest.is_empty() || rest.starts_with('.') => {
+                    return (self.walk(&format!("{name}{rest}")).ok()).map(|(_, ty)| ty);
+                }
+                _ => {}
+            }
+        }
+        // All that is left is a variant written out: `tone.calm`.
+        let (of, variant) = expr.rsplit_once('.')?;
+        let decl = self.find_enum(of)?;
+        (decl.variants.iter().any(|v| v.name == variant)).then(|| Ty::Enum(of.to_string()))
     }
 
     // -----------------------------------------------------------------------------------
@@ -550,18 +597,21 @@ impl Writer<'_> {
         let head = segments[0];
         let bound = self.bindings.iter().rev().find(|(n, _)| n == head);
         let (mut expr, mut ty, mut next) = if let Some((name, ty)) = bound {
-            (format!("each_{name}"), ty.clone(), 1)
+            (self.bound(name), ty.clone(), 1)
         } else if let Some(ty) = self.types.props.get(head) {
             (format!("{}.{head}", self.free("given")), ty.clone(), 1)
         } else if let (Some(_), Some(variant)) = (self.find_enum(head), segments.get(1)) {
             (format!("{head}.{variant}"), Ty::Enum(head.to_string()), 2)
+        } else if let Some(e) = self.imported.enum_at(&segments) {
+            let name = e.name.clone();
+            (format!("{name}.{}", segments[2]), Ty::Enum(name), 3)
         } else if let Some(e) =
             (self.c.enums.iter()).find(|e| e.variants.iter().any(|v| v.name == head))
         {
             (format!("{}.{head}", e.name), Ty::Enum(e.name.clone()), 1)
         } else {
             return self.refuse(format!(
-                "`{path}` is another component's, and one component inside another does not lower yet (tracker U2)"
+                "`{path}` names nothing here — when it is another component's, `import` that component and write `<component>.<enum>.<variant>`"
             ));
         };
         while next < segments.len() {
@@ -602,7 +652,7 @@ impl Writer<'_> {
         while let Ty::Option(t) = inner {
             inner = *t;
         }
-        if let Some((of, variant)) = expr.split_once('.')
+        if let Some((of, variant)) = expr.rsplit_once('.')
             && inner == Ty::Enum(of.to_string())
         {
             return Ok(Val::Known(variant.to_string()));
@@ -714,7 +764,7 @@ impl Writer<'_> {
                 let Ty::List(item) = ty else {
                     return self.refuse(format!("`{}` is not a list", source.value));
                 };
-                self.open(format!("for each each_{} in {list}", each.value));
+                self.open(format!("for each {} in {list}", self.bound(&each.value)));
                 self.bindings.push((each.value.clone(), *item));
                 self.children(&el.children)?;
                 self.bindings.pop();
@@ -728,12 +778,16 @@ impl Writer<'_> {
                     .push(Piece::Expr(format!("{given}.{word}.html")));
                 return Ok(());
             }
-            _ => {}
+            word => {
+                if let Some(part) = self.imported.parts.get(word) {
+                    return self.part(el, part);
+                }
+            }
         }
         let word = el.tag.as_str();
         let Some(tag) = tag_for(word) else {
             return self.refuse(format!(
-                "`{word}` has no markup of its own: it is another component, which does not lower inside this one yet (tracker U2), or a word the element table does not have"
+                "`{word}` has no markup of its own: when it is another component, write `import {word}` under this one's first line, and otherwise it is a word the element table does not have"
             ));
         };
         self.markup(&format!("<{tag}"));
@@ -763,6 +817,149 @@ impl Writer<'_> {
         self.children(&el.children)?;
         self.markup(&format!("</{tag}>"));
         Ok(())
+    }
+
+    /// Another component, drawn here: its props as one record, and what its `html` makes of it.
+    fn part(&mut self, el: &Element, part: &Composed) -> Result<()> {
+        let name = &part.component.name;
+        self.drawn += 1;
+        let this = self.free(&format!("part_{}", self.drawn));
+        let slots = part.slots();
+        let mut fields = Vec::new();
+        for (prop, ty) in &part.props {
+            if matches!(ty, Ty::Event(_)) {
+                continue;
+            }
+            let attr = el.attrs.iter().find(|a| a.name == prop.name);
+            let filled: Option<&[Element]> = match slots.as_slice() {
+                _ if *ty != Ty::Content || attr.is_some() => None,
+                [_] => Some(&el.children),
+                _ => {
+                    (el.children.iter().find(|c| c.tag == prop.name)).map(|c| c.children.as_slice())
+                }
+            };
+            self.at = attr.map_or(el.span, |a| a.span);
+            if let Ty::Enum(n) = ty {
+                self.import_of(n);
+            }
+            let value = match (attr, filled) {
+                (Some(attr), _) => {
+                    self.given(attr, &format!("{this}_{}", prop.name), prop, ty, name)?
+                }
+                (None, Some(children)) if !children.is_empty() => {
+                    let html = self.free(&format!("{this}_{}", prop.name));
+                    self.content(&html, children)?;
+                    format!("{name}.markup(html = {html})")
+                }
+                _ => match omitted(prop, ty, &format!("{name}.")) {
+                    Some(value) => value,
+                    None => return self.refuse(format!("`{name}` needs `{}`", prop.name)),
+                },
+            };
+            fields.push(format!("{} = {value}", prop.name));
+        }
+        self.at = el.span;
+        self.line(format!("let {this} = {name}.props({})", fields.join(", ")));
+        self.pending
+            .push(Piece::Expr(format!("{name}.html({this})")));
+        Ok(())
+    }
+
+    /// The markup of what is inside another component, in a variable of its own.
+    fn content(&mut self, html: &str, children: &[Element]) -> Result<()> {
+        self.flush();
+        self.line(format!("var {html} = \"\""));
+        let outer = std::mem::replace(&mut self.target, html.to_string());
+        self.children(children)?;
+        self.flush();
+        self.target = outer;
+        Ok(())
+    }
+
+    /// What an attribute gives another component's prop: an expression, or a variable of its own
+    /// when the attribute has conditions.
+    fn given(
+        &mut self,
+        attr: &Attr,
+        named: &str,
+        prop: &PropDecl,
+        ty: &Ty,
+        part: &str,
+    ) -> Result<String> {
+        if attr.guard.is_none() {
+            let value = self.prop_value(&attr.value, ty, part)?;
+            // What can trap has a line of its own, which names its attribute.
+            if !value.contains('(') || *ty == Ty::Content {
+                return Ok(value);
+            }
+            let name = self.free(named);
+            self.line(format!("let {name} = {value}"));
+            return Ok(name);
+        }
+        let written = match ty {
+            Ty::Content => format!("{part}.markup"),
+            ty => self.ty(ty)?,
+        };
+        let name = self.free(named);
+        let mut opens = format!("let {name}: {written} = when");
+        for link in std::iter::once(attr).chain(&attr.otherwise) {
+            let Some(words) = &link.guard else {
+                break;
+            };
+            let test = self.condition(&words.iter().collect::<Vec<_>>())?;
+            let value = self.prop_value(&link.value, ty, part)?;
+            self.line(format!("{opens} {test}"));
+            self.line(format!("  {value}"));
+            opens = "else when".to_string();
+        }
+        let last = attr.otherwise.last().filter(|a| a.guard.is_none());
+        let value = match last {
+            Some(link) => self.prop_value(&link.value, ty, part)?,
+            None => match omitted(prop, ty, &format!("{part}.")) {
+                Some(value) => value,
+                None => return self.refuse(format!("`{part}` needs `{}`", prop.name)),
+            },
+        };
+        self.line("else");
+        self.line(format!("  {value}"));
+        self.line("end");
+        Ok(name)
+    }
+
+    /// A value as the module writes it, for a prop of type `ty`.
+    fn prop_value(&mut self, written: &str, ty: &Ty, part: &str) -> Result<String> {
+        if written.starts_with('"') {
+            let mut text = String::new();
+            for value in self.value(written)?.into_iter().flatten() {
+                match value {
+                    Val::Known(t) => text.push_str(&quoted(&t)),
+                    Val::Expr(expr, _) => {
+                        let _ = write!(text, "{{{expr}}}");
+                    }
+                }
+            }
+            return Ok(format!("\"{text}\""));
+        }
+        let content = *ty == Ty::Content;
+        if matches!(written, "none" | "nothing") {
+            return Ok(if content {
+                format!("{part}.markup(html = \"\")")
+            } else {
+                "none".to_string()
+            });
+        }
+        if is_number(written) || matches!(written, "true" | "false") {
+            return Ok(plain_number(written));
+        }
+        let (expr, got) = self.walk(written)?;
+        if let Ty::Enum(n) = &got {
+            self.import_of(n);
+        }
+        Ok(if content {
+            format!("{part}.markup(html = {expr}.html)")
+        } else {
+            expr
+        })
     }
 
     fn children(&mut self, children: &[Element]) -> Result<()> {

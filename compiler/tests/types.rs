@@ -407,7 +407,7 @@ fn another_components_variant_is_an_unchecked_warning_not_an_error() {
     let all = diags(&src);
     assert!(
         all.iter()
-            .any(|d| d.code == "MZ0502" && d.say.contains("nothing to fix")),
+            .any(|d| d.code == "MZ0502" && d.say.contains("`import` that component")),
         "{all:#?}"
     );
 }

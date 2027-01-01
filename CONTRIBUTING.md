@@ -131,10 +131,10 @@ The same workflow's **`workflow audit`** job runs [zizmor](https://docs.zizmor.s
 `.github/workflows`. It fails on template injection, unpinned or impostor actions, a
 checkout that leaves its token on disk (set `persist-credentials: false` unless the job
 pushes), over-broad `permissions` and dangerous triggers. A finding that is safe in context
-is suppressed on its line with `# zizmor: ignore[<audit>]` and a comment saying why, as
-`main-release.yml`'s `workflow_run` trigger is. `.github/dependabot.yml` proposes action
-updates to `staging` weekly, a week after each release (`cooldown`), and
-`.github/CODEOWNERS` names the owner for `.github/`, `deny.toml` and `SECURITY.md`.
+is suppressed on its line with `# zizmor: ignore[<audit>]` and a comment saying why.
+`.github/dependabot.yml` proposes action updates to `staging` weekly, a week after each release
+(`cooldown`), and `.github/CODEOWNERS` names the owner for `.github/`, `deny.toml` and
+`SECURITY.md`.
 
 To run `cargo deny` locally, install [cargo-deny](https://github.com/EmbarkStudios/cargo-deny)
 and run `cargo deny check` from the repository root.

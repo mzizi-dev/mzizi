@@ -51,7 +51,7 @@ for it in the commit message against that standing decision.
 
 ```bash
 cd compiler
-cargo test                                                              # 634 tests (765 in the workspace)
+cargo test                                                              # 761 tests (895 in the workspace)
 cargo run --features driver --bin mz-driver -- check          ../primitives/button.mz
 cargo run --features driver --bin mz-driver -- check --agent  ../examples/connectivity_bar.mz    # NDJSON for an agent
 cargo run --features driver --bin mz-driver -- check --agent  ../primitives                      # every .mz under a directory, one summary line
@@ -204,6 +204,10 @@ required` CI job fails every pull request that does not touch `CHANGELOG.md`, CI
 configuration included. Only two are let through: one labelled `no-changelog` (a person's
 explicit call that there is nothing to record) and a Dependabot version bump. The job is not
 a required check in branch protection.
+
+**A merge to `main` makes no release.** Releases, version 5's included, are started by hand when the
+owner says so: GitHub, Actions, "Main release", Run workflow on `main` (`main-release.yml`; owner,
+2027-01-01). The crate is a second step by hand, `publish-compiler.yml`.
 
 **Release notes come from these entries.** When a release to `main` is tagged
 (`main-release.yml`), its GitHub release notes are every `CHANGELOG.md` entry added since the

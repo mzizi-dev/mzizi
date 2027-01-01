@@ -9,7 +9,10 @@ use std::path::PathBuf;
 
 use mzizi_lang_compiler::ast::Component;
 use mzizi_lang_compiler::check_with_ast;
-use mzizi_lang_compiler::render::{Node, RenderError, Value, escape, render, to_html, tree};
+use mzizi_lang_compiler::project::component_part;
+use mzizi_lang_compiler::render::{
+    Node, RenderError, Value, escape, render, to_html, tree, tree_with,
+};
 
 fn load(path: &str) -> Component {
     let full = PathBuf::from(env!("CARGO_MANIFEST_DIR"))
@@ -224,8 +227,29 @@ fn what_is_not_rendered_yet_says_so() {
     )
     .unwrap_err();
     assert!(matches!(err, RenderError::Unsupported(_)), "{err:?}");
-    let bar = load("primitives/confirm_bar.mz");
-    assert!(render(&bar, &[]).is_err());
+}
+
+#[test]
+fn a_component_made_of_others_is_drawn_with_them() {
+    let path = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../primitives/confirm_bar.mz");
+    let (part, report) = component_part(&path).expect("a primitive");
+    assert_eq!(report.error_count(), 0, "{:#?}", report.diagnostics);
+    let bar = part.expect("confirm_bar");
+    let props = [("message", text("Delete \"it\"?"))];
+    let html = to_html(&tree_with(&bar.component, &bar.imported, &props).expect("drawn"));
+    for piece in [
+        "<div data-slot=\"alert\"",
+        "role=\"status\"",
+        ">Delete &#34;it&#34;?</div>",
+        "data-variant=\"ghost\"",
+        ">Cancel</button>",
+        ">Confirm</button>",
+    ] {
+        assert!(html.contains(piece), "{piece}: {html}");
+    }
+    assert!(!html.contains("on-tap"), "{html}");
+    // Alone, without what it imports, its words are not elements.
+    assert!(tree(&bar.component, &props).is_err());
 }
 
 #[test]

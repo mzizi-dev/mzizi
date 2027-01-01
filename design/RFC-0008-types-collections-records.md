@@ -283,11 +283,13 @@ one local enum. A dotted path whose head is a local enum name is `<enum>.<varian
 
 ### 5.1 What it does not prove
 
-- **Anything across a component boundary.** `button` in `confirm_bar`'s view is a bare
+- **Anything across a component boundary** that no `import` line names. (Since #153 a component
+  imports another and the whole of what follows is checked: RFC-0017 §3.2. This is what holds
+  without the line.) `button` in `confirm_bar`'s view is a bare
   element word, and the checker cannot see `button.mz`. So `variant = button_variant.ghost`
   — a dotted path whose head names nothing in this file — is accepted as an **external
   reference** with warning `MZ0502`, which says plainly that it cannot be checked until
-  modules land (RFC-0007 G2.3). A head within two edits of a local name is still
+  that component is imported. A head within two edits of a local name is still
   `MZ0502`, never an error: `variant = tone.loud` beside a local `prop tones` is valid if
   `tone` is another component's enum, and rejecting it rejected valid code (review of
   #20). The close local name is offered as a `guess` fix on the warning. Two kinds of head
@@ -328,7 +330,7 @@ the pass this RFC adds.
 | `MZ0310` | error   | tokens left over after a `prop` or `field` declaration (was silently ignored), incl. a field default                                        |
 | `MZ0404` | error   | `else` outside a `when`, or a second `else`                                                                                                 |
 | `MZ0405` | error   | an `emit` with no event name                                                                                                                |
-| `MZ0502` | warning | an external reference (`<other>_enum.variant`) that cannot be checked until modules — a `guess` fix if a local name is close                |
+| `MZ0502` | warning | an external reference (`<other>_enum.variant`) that is not imported, so not checked — a `guess` fix if a local name is close                |
 | `MZ0701` | error   | an unknown type name — alias or nearest-name fix                                                                                            |
 | `MZ0702` | error   | a type built wrongly: bare `list` / `option` / `event`, `text(…)`, `none` outside `event(none)`, an event that is data                      |
 | `MZ0703` | error   | a second way to say nothing: `option(list(T))`, `option(option(T))`, `option(event(T))` — `exact` fix                                       |

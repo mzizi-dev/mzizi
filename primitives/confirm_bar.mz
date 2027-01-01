@@ -1,6 +1,8 @@
-## A confirm/cancel pair. Exists to prove composition: it uses `button` and `alert` by
-## name, with no import line anywhere — see primitives/README.md on the flat namespace.
+## A confirm/cancel pair, and the first component made of others: one `import` line brings each
+## in, and its name draws it (RFC-0017 §3).
 component confirm_bar
+  import alert
+  import button
 
   prop message: text
   prop confirm_label: text = "Confirm"
@@ -16,14 +18,14 @@ component confirm_bar
       class = "flex flex-col gap-3"
       when destructive
         alert
-          variant = alert_variant.destructive
+          variant = alert.alert_variant.destructive
           title = "Please confirm"
           message = message
         end
       end
       when not destructive
         alert
-          variant = alert_variant.default
+          variant = alert.alert_variant.default
           title = "Please confirm"
           message = message
         end
@@ -31,12 +33,12 @@ component confirm_bar
       row
         class = "flex items-center justify-end gap-2"
         button
-          variant = button_variant.ghost
+          variant = button.button_variant.ghost
           label = cancel_label
           on_tap = on_cancel
         end
         button
-          variant = button_variant.default
+          variant = button.button_variant.default
           label = confirm_label
           on_tap = on_confirm
         end
@@ -48,6 +50,10 @@ component confirm_bar
     slot is "confirm-bar"
     uses button
     uses alert
+    render with message = "Delete it?" contains "Delete it?"
+    render with message = "Delete it?" contains "Cancel"
+    render with message = "Delete it?" omits "text-destructive"
+    render with message = "Delete it?" destructive = true contains "text-destructive"
   end
 
 end component confirm_bar

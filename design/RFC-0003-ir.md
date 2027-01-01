@@ -107,9 +107,9 @@ Consequences:
 - **A rename touches one namespace entry.** No call site changes, because no call site ever
   held the name. This removes a whole class of exhaustive multi-site refactor, which is
   precisely the class small models perform worst at.
-- **Source carries no import lines.** Already true at the syntax level
-  (`primitives/README.md`), and this is the mechanism underneath it: source says _what_, the
-  namespace says _which_.
+- **Source says _what_, the namespace says _which_.** Since #153 a component that draws another
+  names it in one `import` line (RFC-0017 §3.2, the owner's decision); it carries a name and never a
+  path or a version, so the mechanism here is unchanged.
 - **Two components can be compared for identity, not just similarity.** Same hash means
   genuinely the same logic, wherever it came from.
 

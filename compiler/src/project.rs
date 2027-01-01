@@ -8,11 +8,13 @@ use std::{
     collections::{BTreeMap, BTreeSet},
     fs, io,
     path::{Path, PathBuf},
+    sync::Arc,
 };
 
 mod cli;
 pub use cli::{library_command, project_command};
 
+use crate::resolve::Part;
 use crate::{
     diagnostic::{Confidence, Fix, Span},
     lex::{self, Tok, Token},
@@ -118,8 +120,9 @@ pub struct Project {
     pub files: Vec<SourceFile>,
     /// Closure diagnostics (not the eventual body diagnostics).
     pub diagnostics: Vec<LoadError>,
-    /// Set when the entry is the module written for a component.
-    pub component: Option<ComponentSource>,
+    /// The files that are the modules written for components, and where each came from. The
+    /// entry is one of them when it is a component.
+    pub components: BTreeMap<String, ComponentSource>,
 }
 
 /// Where a component's module came from.
@@ -387,6 +390,19 @@ fn cycle_chain(stack: &[(String, usize)], target: &str) -> Option<Vec<String>> {
     Some(chain)
 }
 
+/// Why a file cannot be imported by one of kind `by`, or `None` when it can.
+fn not_importable(file: &SourceFile, by: FileKind) -> Option<String> {
+    match file.kind {
+        FileKind::Module => None,
+        FileKind::Program => Some(format!("program `{}` cannot be imported", file.name)),
+        FileKind::Component if by == FileKind::Component => None,
+        FileKind::Component => Some(format!(
+            "component `{}` cannot be imported here: only another component can draw it",
+            file.name
+        )),
+    }
+}
+
 /// Read an entry and every valid transitive sibling import, without traversing
 /// symlinks as module entries or looking outside the entry's directory.
 ///
@@ -418,7 +434,7 @@ pub fn load(entry: &Path) -> io::Result<Project> {
             entry: file,
             files: vec![],
             diagnostics,
-            component: None,
+            components: BTreeMap::new(),
         });
     };
     let entry_name = first.name.clone();
@@ -434,16 +450,26 @@ pub fn load(entry: &Path) -> io::Result<Project> {
         };
         *index += 1;
         let from = importing.file.clone();
-        // A program is never importable, including when it is the entry.
-        if files
-            .get(&import.name)
-            .is_some_and(|f| f.kind == FileKind::Program)
-        {
+        let by = importing.kind;
+        // A program is never importable, including when it is the entry, and only a component
+        // can draw another.
+        if let Some(say) = (files.get(&import.name)).and_then(|f| not_importable(f, by)) {
             diagnostics.push(LoadError::error(
                 LoadErrorKind::ProgramImport,
                 &from,
                 import.span,
-                format!("program `{}` cannot be imported", import.name),
+                say,
+            ));
+            continue;
+        }
+        if import.name == entry_name && file.strip_suffix(".mz") != Some(&entry_name) {
+            diagnostics.push(LoadError::error(
+                LoadErrorKind::Declaration,
+                &file,
+                Span::single(1, 1, 0),
+                format!(
+                    "`component {entry_name}` is in `{file}`, and `{from}` imports `{entry_name}` — give this file its component's name"
+                ),
             ));
             continue;
         }
@@ -496,16 +522,26 @@ pub fn load(entry: &Path) -> io::Result<Project> {
             }
             continue;
         };
-        if loaded.kind != FileKind::Module {
-            let kind = match loaded.kind {
-                FileKind::Component => "component",
-                _ => "program",
-            };
+        if let Some(say) = not_importable(&loaded, by) {
+            // Another file may be able to import it, and says so itself when it cannot.
+            attempted.remove(&import.name);
             diagnostics.push(LoadError::error(
                 LoadErrorKind::ProgramImport,
                 &from,
                 import.span,
-                format!("{kind} `{name}` cannot be imported"),
+                say,
+            ));
+            continue;
+        }
+        if loaded.name != import.name {
+            diagnostics.push(LoadError::error(
+                LoadErrorKind::Declaration,
+                &name,
+                Span::single(1, 1, 0),
+                format!(
+                    "`component {}` is in `{name}` — an imported component has its file's name",
+                    loaded.name
+                ),
             ));
             continue;
         }
@@ -535,7 +571,7 @@ pub fn load(entry: &Path) -> io::Result<Project> {
         entry: file,
         files,
         diagnostics,
-        component: None,
+        components: BTreeMap::new(),
     })
 }
 
@@ -867,13 +903,15 @@ pub fn check_bodies(
             .ok_or(BodyCheckError::InvalidSource)?;
         let body = file.body.as_ref().ok_or(BodyCheckError::InvalidSource)?;
         let mut ns = body_namespace(parsed, file)?;
-        ns.component = project.component.is_some() && file.file == project.entry;
-        diagnostics.extend(crate::program::check_with_namespace(
-            body,
-            &source.file,
-            &source.source,
-            &ns,
-        ));
+        ns.component = project.components.contains_key(&file.file);
+        let mut found =
+            crate::program::check_with_namespace(body, &source.file, &source.source, &ns);
+        // Advice on how a program is best written, which the module of a component cannot take:
+        // a `var` that turned out to hold nothing, a chain a view has no `match` for.
+        if ns.component {
+            found.retain(|d| !matches!(d.code, "MZ0924" | "MZ0936"));
+        }
+        diagnostics.append(&mut found);
     }
     Ok(diagnostics)
 }
@@ -1297,8 +1335,8 @@ pub fn inspect_path(entry: &Path) -> io::Result<ProjectInspection> {
     Ok(inspect_entry(entry)?.1)
 }
 
-/// [`inspect_path`], with the component when the entry is one that checks.
-fn inspect_entry(entry: &Path) -> io::Result<(Option<crate::ast::Component>, ProjectInspection)> {
+/// [`inspect_path`], with the component and what it imports when the entry is one that checks.
+fn inspect_entry(entry: &Path) -> io::Result<(Option<Arc<Part>>, ProjectInspection)> {
     let mut project = load(entry)?;
     if project
         .files
@@ -1307,64 +1345,90 @@ fn inspect_entry(entry: &Path) -> io::Result<(Option<crate::ast::Component>, Pro
     {
         return Ok((None, inspect(project)));
     }
-    let file = project.files.remove(0);
+    let entry_name = project.files[0].name.clone();
+    let (mut waiting, modules): (Vec<_>, Vec<_>) =
+        (project.files.into_iter()).partition(|f| f.kind == FileKind::Component);
+    project.files = modules;
     let mut inspection = inspect(project);
-    // A module of its own that does not check leaves nothing true to say about its types.
+    // A module that does not check leaves nothing true to say about its types.
     if inspection.issues.iter().any(ProjectIssue::is_error) {
         return Ok((None, inspection));
     }
-    let imported = imported(&inspection.parsed, &file);
-    let (program, diagnostics) = crate::front_end_with(&file.source, &file.file, &imported);
-    let mut report = crate::diagnostic::CheckReport { diagnostics };
-    report.disjoint_exact_fixes();
-    report.sort();
-    let failed = report.error_count() > 0;
-    inspection
-        .issues
-        .extend(report.diagnostics.into_iter().map(ProjectIssue::Diagnostic));
-    let Some(crate::parse::Program::Component(component)) = program.filter(|_| !failed) else {
-        return Ok((None, inspection));
-    };
-    let module = match crate::run::component::module(&component, &imported) {
-        Ok(module) => module,
-        Err(refused) => {
-            // It checks; it is a build of it that stops here.
-            inspection.refused = Some((file.file, refused));
-            return Ok((Some(component), inspection));
-        }
-    };
-    let mut project = inspection.project;
-    let mut imports = file.imports;
-    for name in module.imports {
-        if !imports.iter().any(|i| i.name == name) {
-            imports.push(Import {
-                name,
-                span: component.name_span,
-            });
+    // Each component is checked after the ones it draws, with their props. What draws one that
+    // does not check is never ready, so the one mistake is reported once.
+    let names: BTreeSet<String> = waiting.iter().map(|f| f.name.clone()).collect();
+    let mut parts: BTreeMap<String, Arc<Part>> = BTreeMap::new();
+    let mut checked = Vec::new();
+    while let Some(next) = waiting.iter().position(|f| {
+        (f.imports.iter()).all(|i| parts.contains_key(&i.name) || !names.contains(&i.name))
+    }) {
+        let file = waiting.remove(next);
+        let imported = imported(&inspection.parsed, &file, &parts);
+        let (program, diagnostics) = crate::front_end_with(&file.source, &file.file, &imported);
+        let mut report = crate::diagnostic::CheckReport { diagnostics };
+        report.disjoint_exact_fixes();
+        report.sort();
+        let clean = report.error_count() == 0;
+        (inspection.issues).extend(report.diagnostics.into_iter().map(ProjectIssue::Diagnostic));
+        if let (Some(crate::parse::Program::Component(component)), true) = (program, clean) {
+            let part = Arc::new(Part::new(component, imported));
+            parts.insert(file.name.clone(), Arc::clone(&part));
+            checked.push((file, part));
         }
     }
-    project.entry = format!("{}.mz", component.name);
-    project.files.insert(
-        0,
-        SourceFile {
-            file: project.entry.clone(),
+    let Some(entry) = parts.get(&entry_name).map(Arc::clone) else {
+        return Ok((None, inspection));
+    };
+    let mut written = Vec::new();
+    let mut sources = BTreeMap::new();
+    for (file, part) in checked {
+        let component = &part.component;
+        let module = match crate::run::component::module(component, &part.imported) {
+            Ok(module) => module,
+            Err(refused) => {
+                // It checks; it is a build of it that stops here.
+                inspection.refused = Some((file.file, refused));
+                return Ok((Some(entry), inspection));
+            }
+        };
+        let mut imports = file.imports;
+        for name in module.imports {
+            if !imports.iter().any(|i| i.name == name) {
+                imports.push(Import {
+                    name,
+                    span: component.name_span,
+                });
+            }
+        }
+        let name = format!("{}.mz", component.name);
+        sources.insert(
+            name.clone(),
+            ComponentSource {
+                file: file.file,
+                spans: module.spans,
+            },
+        );
+        written.push(SourceFile {
+            file: name,
             name: component.name.clone(),
             kind: FileKind::Module,
             source: module.source,
             imports,
-        },
-    );
-    project.component = Some(ComponentSource {
-        file: file.file,
-        spans: module.spans,
-    });
+        });
+    }
+    let mut project = inspection.project;
+    project.entry = format!("{}.mz", entry.component.name);
+    project.files.append(&mut written);
+    let first = project.entry.clone();
+    (project.files).sort_by(|a, b| (a.file != first, &a.file).cmp(&(b.file != first, &b.file)));
+    project.components = sources;
     let found = inspection.issues;
     let mut inspection = inspect(project);
-    // The component checked, so what the module's own check adds is about its lowering. It is
-    // reported where the component wrote it.
-    let source = inspection.project.component.as_ref();
+    // The components checked, so what their modules' own check adds is about their lowering.
+    // It is reported where the component wrote it.
+    let sources = &inspection.project.components;
     for issue in &mut inspection.issues {
-        if let (Some(source), true) = (source, issue.file() == inspection.project.entry) {
+        if let Some(source) = sources.get(issue.file()) {
             let mut d = issue.diagnostic();
             let line = (d.span.start_line as usize).saturating_sub(1);
             d.span = source.spans.get(line).copied().unwrap_or(d.span);
@@ -1373,20 +1437,19 @@ fn inspect_entry(entry: &Path) -> io::Result<(Option<crate::ast::Component>, Pro
             *issue = ProjectIssue::Diagnostic(d);
         }
     }
-    inspection.issues.extend(
-        found
-            .into_iter()
-            .filter(|i| matches!(i, ProjectIssue::Diagnostic(d) if d.file == source_file(source))),
-    );
-    Ok((Some(component), inspection))
+    inspection.issues.extend(found.into_iter().filter(
+        |i| matches!(i, ProjectIssue::Diagnostic(d) if sources.values().any(|s| s.file == d.file)),
+    ));
+    Ok((Some(entry), inspection))
 }
 
-fn source_file(source: Option<&ComponentSource>) -> &str {
-    source.map_or("", |s| s.file.as_str())
-}
-
-/// The public types a component can name, from the modules loaded with it.
-fn imported(parsed: &ParsedProject, component: &SourceFile) -> crate::resolve::Imported {
+/// What a component can name and draw, from the modules and the checked components loaded with
+/// it.
+fn imported(
+    parsed: &ParsedProject,
+    component: &SourceFile,
+    parts: &BTreeMap<String, Arc<Part>>,
+) -> crate::resolve::Imported {
     use crate::resolve::{Imported, Ty as View};
     fn view(ty: crate::expr::Ty) -> View {
         use crate::expr::Ty;
@@ -1404,6 +1467,9 @@ fn imported(parsed: &ParsedProject, component: &SourceFile) -> crate::resolve::I
     }
     let mut out = Imported {
         modules: component.imports.iter().map(|i| i.name.clone()).collect(),
+        parts: (component.imports.iter())
+            .filter_map(|i| Some((i.name.clone(), Arc::clone(parts.get(&i.name)?))))
+            .collect(),
         ..Imported::default()
     };
     for file in &parsed.files {
@@ -1441,6 +1507,9 @@ fn imported(parsed: &ParsedProject, component: &SourceFile) -> crate::resolve::I
             });
         }
     }
+    for part in parts.values() {
+        out.types_of(part);
+    }
     out
 }
 
@@ -1461,14 +1530,26 @@ fn written(value: &crate::expr::Expr) -> String {
     }
 }
 
-/// A component that imports a module: its tree when it checks, and everything the check found
-/// in it and in what it imports.
+/// A component that imports: its tree when it checks, and everything the check found in it and
+/// in what it imports.
 pub fn component_report(
     entry: &Path,
 ) -> io::Result<(
     Option<crate::ast::Component>,
     crate::diagnostic::CheckReport,
 )> {
+    let (part, report) = component_part(entry)?;
+    Ok((part.map(|p| p.component), report))
+}
+
+/// [`component_report`], with what the component imports, which [`crate::render::tree_with`]
+/// draws it with.
+pub fn component_part(entry: &Path) -> io::Result<(Option<Part>, crate::diagnostic::CheckReport)> {
+    let (part, report) = part_report(entry)?;
+    Ok((part.and_then(Arc::into_inner), report))
+}
+
+fn part_report(entry: &Path) -> io::Result<(Option<Arc<Part>>, crate::diagnostic::CheckReport)> {
     let (component, inspection) = inspect_entry(entry)?;
     let diagnostics = (inspection.issues.iter())
         .map(ProjectIssue::diagnostic)
@@ -1478,15 +1559,16 @@ pub fn component_report(
     Ok((component, report))
 }
 
-/// `mz contract` on a component that imports a module: the check, then its contract.
+/// `mz contract` on a component that imports: the check, then its contract.
 pub fn component_contract(
     entry: &Path,
 ) -> io::Result<(crate::diagnostic::CheckReport, crate::contract::Tally)> {
-    let (component, mut report) = component_report(entry)?;
+    let (component, mut report) = part_report(entry)?;
     let mut tally = crate::contract::Tally::default();
     if let (Some(component), 0) = (component, report.error_count()) {
         let file = entry.file_name().unwrap_or_default().to_string_lossy();
-        let (evaluated, mut failures) = crate::contract::evaluate(&component, &file);
+        let (evaluated, mut failures) =
+            crate::contract::evaluate_with(&component.component, &component.imported, &file);
         tally = evaluated;
         report.diagnostics.append(&mut failures);
     }

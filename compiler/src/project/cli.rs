@@ -167,10 +167,10 @@ fn on_project(
         }
         println!(
             "mz: built {} `{}` into {} ({} source files)",
-            match (&inspection.project.component, lib) {
-                (Some(_), _) => "component",
-                (None, true) => "library",
-                (None, false) => "project",
+            match (!inspection.project.components.is_empty(), lib) {
+                (true, _) => "component",
+                (false, true) => "library",
+                (false, false) => "project",
             },
             package.name,
             dir.display(),
