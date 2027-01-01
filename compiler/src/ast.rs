@@ -13,6 +13,9 @@ pub struct Component {
     pub name_span: Span,
     /// Doc lines (`##`), in order.
     pub docs: Vec<String>,
+    /// Modules this component imports, in order, each with where its name is written. Only a
+    /// module's types are read: a component draws what a module worked out.
+    pub imports: Vec<(String, Span)>,
     /// Declared capabilities (`use net`), in order.
     pub uses: Vec<String>,
     /// Enum declarations.
@@ -110,7 +113,8 @@ pub struct TypeExpr {
 /// The shape of a [`TypeExpr`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum TypeKind {
-    /// `bool`, `int`, `text`, or a declared enum or record — or an unknown name.
+    /// `bool`, `int`, `float`, `text`, `content`, or a declared enum or record, `geometry.point`
+    /// for an imported module's — or an unknown name.
     Name(String),
     /// `none`, legal only as the payload of `event(none)`.
     Nothing,

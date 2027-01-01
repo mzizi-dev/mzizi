@@ -707,7 +707,7 @@ fn the_lowering_of_control_flow_is_plain_rust_with_no_panics() {
         "            continue;",
         "    while n != 1i64 {",
         "        6i64 | 7i64 => {",
-        "    match (lang.clone()).as_str() {",
+        "    match lang {",
         "        \"fr\" => {",
     ] {
         assert!(main.contains(want), "expected\n{want}\nin\n{main}");

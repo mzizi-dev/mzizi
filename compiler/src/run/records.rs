@@ -90,8 +90,7 @@ impl Lower<'_> {
         self.ret = m.ret.map_or(Ty::Nothing, |t| t.ty);
         let mut params = Vec::new();
         for p in &m.params {
-            self.types.insert(p.name.clone(), p.ty.ty);
-            params.push(format!("{}: {}", ident(&p.name), self.rust_type(p.ty.ty)));
+            params.push(self.param(&p.name, p.ty.ty));
         }
         let ret = m
             .ret
@@ -118,7 +117,7 @@ impl Lower<'_> {
     fn mz_check(&mut self, r: &RecordDecl, out: &mut String) {
         self.types.clear();
         for f in &r.fields {
-            self.types.insert(f.name.clone(), f.ty.ty);
+            self.own(&f.name, f.ty.ty);
         }
         // The parameter's name is reserved (`mz_`), so no field of the record can shadow it.
         let _ = writeln!(
@@ -189,11 +188,11 @@ impl Lower<'_> {
         };
         let mut lowered = Vec::with_capacity(args.len());
         for (k, a) in args.iter().enumerate() {
-            lowered.push(self.expr_want(a, want.get(k).copied().unwrap_or(Ty::Error)));
+            lowered.push(self.arg(a, want.get(k).copied().unwrap_or(Ty::Error)));
         }
         format!(
             "{}.{}({})",
-            self.atom(recv),
+            self.place(recv),
             method_ident(name),
             lowered.join(", ")
         )
@@ -256,13 +255,13 @@ impl Lower<'_> {
         field: &str,
         value: &Expr,
     ) -> String {
-        let rt = self.types.get(name).copied().unwrap_or(Ty::Error);
+        let rt = self.changed_type(name);
         let want = match rt {
             Ty::Record(r) => self.field_of(r, field),
             _ => Ty::Error,
         };
         let v = self.expr_want(value, want);
-        let mut line = format!("{}.{} = {v};", ident(name), ident(field));
+        let mut check = None;
         if let Ty::Record(r) = rt
             && self.has_always(r)
         {
@@ -272,9 +271,19 @@ impl Lower<'_> {
                 name_span.start_col,
                 format!("{name}.{field} = {}", canonical(value)),
             ));
-            let at = format!("&MZ_AT_{}", self.sites.len());
-            let _ = write!(line, " {}.mz_check({at});", ident(name));
+            check = Some(format!("&MZ_AT_{}", self.sites.len()));
         }
-        line
+        // An option is opened after its value is worked out, which may read it.
+        let opened = matches!(self.types.get(name), Some(Ty::Option(_)));
+        let new = if opened { "mz_v" } else { v.as_str() };
+        let change = self.change(name, |it| {
+            let check = check.map_or(String::new(), |at| format!(" {it}.mz_check({at});"));
+            format!("{it}.{} = {new};{check}", ident(field))
+        });
+        if opened {
+            format!("{{ let mz_v = {v}; {change} }}")
+        } else {
+            change
+        }
     }
 }

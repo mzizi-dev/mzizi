@@ -369,7 +369,7 @@ On a `mz` built from `origin/staging` at `a3f6aba` (2026-10-09), `mz check` on t
   `MZ0707` for the later use. So `import` is an error today, as expected.
 - `let unused = 3` in a function that never reads it: **no diagnostic**. RFC-0013 §5.1's `MZ0928` is not
   built.
-- `option(T)` written as a type is `MZ0919` (not built, `compiler/src/parse/program/collections.rs`).
+- `option(T)` written as a type was `MZ0919` when this was written; it is built since #153 (RFC-0013 §8).
 - `wrapping_add` appears in `compiler/src/hash.rs` only, not in a `program`: RFC-0013 §18.2's C5 wrapping
   follow-up is not built.
 - `try e via f` (RFC-0013 §12.2, `MZ0955`): no emitter.
@@ -580,6 +580,21 @@ Cargo workspace depends on it by path and calls it:
 // In another crate of the workspace, depending on the generated library.
 let area = mzizi_geometry::geometry::area(3.0, 4.0);
 ```
+
+**Built for #153, and how it differs from a program** (`compiler/src/run/library.rs`,
+`compiler/tests/library.rs`):
+
+- The entry is a `module`, or a `component` (RFC-0017 §10). A `program` has a `main` and is refused.
+- **A trap panics**, with the line a program would write, and the caller decides what happens next. A
+  program writes that line and exits 101, which a library has no right to do.
+- **A parameter of text, a record, a collection or an option is passed by reference**, and a value is
+  returned owned (RFC-0013 §14.1). `always` is checked where Mzizi builds the record; a Rust caller
+  that fills a record's fields itself is not checked.
+- **It is `no_std` with `alloc`** unless something in it uses a float or `print`, so it compiles for
+  `wasm32-unknown-unknown` and for phones with nothing added.
+- `#![forbid(unsafe_code)]`, no dependency, and nothing emitted for a float that no module uses.
+
+Not built: the companion below, which waits for §6.1.
 
 The companion of §6.1 is part of the library too, so a Rust caller sees the same functions the Mzizi program
 does. The generated library has the same `#![forbid(unsafe_code)]`.
@@ -844,15 +859,15 @@ the wave that builds it.**
 The owner approved the modules and typed interop direction. The following seven
 questions are decided; all other questions in §14 remain open.
 
-| Question | Decision |
-| --- | --- |
-| Q1 | Flat sibling modules only; dotted directory paths are deferred. |
-| Q2 | `import` for modules, `module` for library files, `public` for exports; `use` stays capabilities. |
-| Q3 | Qualified access only: `module.name`; no selective imports. |
-| Q9 | Exact crate versions (`import crate <name> "=x.y.z"`) and typed `extern fn` shims checked by `rustc`; no nightly rustdoc JSON dependency. |
-| Q10 | A sibling `<module>.rs` companion, copied verbatim, with unsafe code forbidden at the crate root. |
-| Q11 | Crate-free programs stay offline. External crate dependencies require an explicit first-fetch step before building; subsequent builds use the pinned, locked dependencies. |
-| Q12 | Defer C ABI and `export c`; no unsafe exception in M2. |
+| Question | Decision                                                                                                                                                                   |
+| -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| Q1       | Flat sibling modules only; dotted directory paths are deferred.                                                                                                            |
+| Q2       | `import` for modules, `module` for library files, `public` for exports; `use` stays capabilities.                                                                          |
+| Q3       | Qualified access only: `module.name`; no selective imports.                                                                                                                |
+| Q9       | Exact crate versions (`import crate <name> "=x.y.z"`) and typed `extern fn` shims checked by `rustc`; no nightly rustdoc JSON dependency.                                  |
+| Q10      | A sibling `<module>.rs` companion, copied verbatim, with unsafe code forbidden at the crate root.                                                                          |
+| Q11      | Crate-free programs stay offline. External crate dependencies require an explicit first-fetch step before building; subsequent builds use the pinned, locked dependencies. |
+| Q12      | Defer C ABI and `export c`; no unsafe exception in M2.                                                                                                                     |
 
 Wave 1 may proceed. The Q9–12 implementation is after the modules and
 required source-diagnostic groundwork. The owner has not approved Q4–8 or

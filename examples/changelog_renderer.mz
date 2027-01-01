@@ -89,7 +89,7 @@ component changelog_renderer
               label = "Nodes affected"
               for each node in entry.nodes_affected
                 key = node.number
-                badge
+                chip
                   class = "rounded-full px-2 py-0.5 text-xs font-medium {node.accent.class}"
                   title = "N{node.number} — {node.label}"
                   text = "N{node.number}"

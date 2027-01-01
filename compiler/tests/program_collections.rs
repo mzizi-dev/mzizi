@@ -226,19 +226,12 @@ fn mz0710_an_option_used_as_its_value() {
 /// signature. Its `return` is not also `MZ0710`, which would advise a default for a type that
 /// cannot be written (RFC-0013 §8, §18.2): `one` holds the program to exactly that one error.
 #[test]
-fn an_unbuilt_option_return_type_is_reported_once_at_the_signature() {
-    for (src, line) in [
-        (
-            "program t\n\n  fn f(t: text): option(int)\n    return t.parse_int()\n  end fn f\n\n  fn main\n    print(\"x\")\n  end fn main\n\nend program t\n",
-            3,
-        ),
-        (
-            "program t\n\n  fn g(xs: list(int)): option(int)\n    return xs[0]\n  end fn g\n\n  fn main\n    print(\"x\")\n  end fn main\n\nend program t\n",
-            3,
-        ),
+fn a_function_returns_an_option_it_was_given() {
+    for src in [
+        "program t\n\n  fn f(t: text): option(int)\n    return t.parse_int()\n  end fn f\n\n  fn main\n    print(\"x\")\n  end fn main\n\nend program t\n",
+        "program t\n\n  fn g(xs: list(int)): option(int)\n    return xs[0]\n  end fn g\n\n  fn main\n    print(\"x\")\n  end fn main\n\nend program t\n",
     ] {
-        let d = one(src, "MZ0919");
-        assert_eq!(d.span.start_line, line, "{d:#?}");
+        clean(src);
     }
 }
 
@@ -662,16 +655,6 @@ fn reused_codes_reach_the_collection_forms() {
     );
 }
 
-#[test]
-fn mz0919_still_names_what_c7_leaves_to_the_c4_options_follow_up() {
-    one(&wrap("let x: option(int) = 1\nprint(1)"), "MZ0919");
-    one(&wrap("let x = none\nprint(1)"), "MZ0919");
-    one(
-        &wrap("let xs = [1]\nlet x = xs[0]\nprint(x is none)"),
-        "MZ0919",
-    );
-}
-
 // ------------------------------------------------------------------- lowering
 
 fn main_rs(src: &str) -> String {
@@ -701,9 +684,9 @@ fn the_lowering_of_collections_is_plain_rust_with_no_panics() {
         "match mz_index(&primes, 0i64) { Some(mz_v) => mz_v, None => 0i64 }",
         "    let mut ages: ::std::collections::BTreeMap<String, i64> = ::std::collections::BTreeMap::from([(String::from(\"ada\"), 36i64), (String::from(\"alan\"), 41i64)]);",
         "    let mut seen: ::std::collections::BTreeSet<i64> = ::std::collections::BTreeSet::from([3i64, 1i64, 3i64, 2i64]);",
-        "mz_fold(&(mz_map(&(mz_filter(&xs, is_even)), square, &MZ_AT_",
+        "mz_fold(&(mz_map(&(mz_filter(&xs, |mz_x| is_even(*mz_x))), |mz_x| square(*mz_x), &MZ_AT_",
         "mz_set_index(&mut hands, mz_i, mz_v, &MZ_AT_",
-        "    for p in primes.clone() {",
+        "    for p in primes.iter().copied() {",
         "mz_range(1i64, 11i64, &MZ_AT_",
         "hands.contains(&Suit::Spades)",
         "ages.get(&String::from(\"grace\")).cloned()",
@@ -932,7 +915,8 @@ fn an_option_of_an_option_takes_a_default_of_either_type() {
     let src = wrap(
         "let m = [\"a\": 1, \"c\": 3]\nlet xs = [m[\"a\"], m[\"b\"]]\nlet y = xs[0] otherwise m[\"c\"]\nlet z = xs[1] otherwise m[\"c\"]\nlet w = xs[5] otherwise m[\"c\"]\nprint([y, z, w])\nprint(xs[5] otherwise 0 is 0)",
     );
-    one(&src, "MZ0912");
+    // `xs[5] otherwise 0` is an option still, so it is asked before it is a number.
+    one(&src, "MZ0710");
     let src = wrap(
         "let m = [\"a\": 1, \"c\": 3]\nlet xs = [m[\"a\"], m[\"b\"]]\nlet y = xs[0] otherwise m[\"c\"]\nlet z = xs[1] otherwise m[\"c\"]\nlet w = xs[5] otherwise m[\"c\"]\nprint([y, z, w])",
     );

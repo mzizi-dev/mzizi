@@ -190,7 +190,7 @@ fn the_lowering_is_a_rust_function_pointer_and_a_plain_call() {
         .expect("main.rs")
         .1;
     assert!(main.contains("f: fn(i64) -> i64"), "{main}");
-    assert!(main.contains("say: fn(String)"), "{main}");
+    assert!(main.contains("say: fn(&str)"), "{main}");
     assert!(main.contains("check: fn(i64) -> bool"), "{main}");
     assert!(main.contains("apply_twice(double, 5)"), "{main}");
     assert!(main.contains("f(f(x))"), "{main}");

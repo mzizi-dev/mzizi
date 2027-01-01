@@ -2,9 +2,7 @@
 //! Each file's local body is lowered with its own checked import context,
 //! while imported nominal names map to the exact defining module's Rust type.
 
-use super::{
-    FLOAT_TEXT_RUNTIME, Lower, OPS_RUNTIME, Package, RUNTIME, collections, control, ident,
-};
+use super::{Lower, Package, control, ident, library, program_runtime};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::ParsedProjectFile;
 use crate::project::{self, BodyCheckError, FileKind, Project};
@@ -22,6 +20,8 @@ pub enum ProjectLowerError {
     Diagnostics(Vec<Diagnostic>),
     /// The loaded entry is a module, not an executable.
     NoProgram,
+    /// The loaded entry is a program, and only a module is a library.
+    NoModule,
     /// A declaration is missing from the lowerer's checked environment.
     MissingDeclaration,
 }
@@ -32,6 +32,7 @@ fn lower_file(
     parsed: &project::ParsedProject,
     file: &ParsedProjectFile,
     catalog: &BTreeMap<String, RustNames>,
+    component: Option<&project::ComponentSource>,
 ) -> Result<(String, String), ProjectLowerError> {
     let body = file
         .body
@@ -66,16 +67,23 @@ fn lower_file(
         }
     }
     let exports: BTreeSet<_> = file.syntax.exports.iter().map(|e| e.name.clone()).collect();
+    // A component's module answers for the component: its file, and the lines written there.
+    let component = component.filter(|_| file.file == parsed.entry);
+    let named = component.map_or(&file.file, |c| &c.file);
     let mut lw = Lower {
         fns: &fns,
         enums: &enums,
         records: &records,
         rust_enums,
+        lent: BTreeSet::new(),
+        vars: BTreeSet::new(),
         types: BTreeMap::new(),
         sites: Vec::new(),
         ret: crate::expr::Ty::Nothing,
         exports,
-        marker_file: Some(&file.file),
+        marker_file: Some(named),
+        origins: component.map_or(&[], |c| &c.spans),
+        narrowed: Vec::new(),
     };
     let mut code = String::new();
     for e in &body.enums {
@@ -96,31 +104,15 @@ fn lower_file(
             sites,
             "const MZ_AT_{n}: MzAt = MzAt {{ file: {file:?}, line: {line}, col: {col}, text: {text:?} }};",
             n = i + 1,
-            file = file.file
+            file = named
         );
     }
     Ok((sites, code))
 }
 
-/// Check and lower a project to a dependency-free Cargo binary with actual
-/// sibling Rust files and a runtime emitted only in the crate root.
-/// This is the library lowering API; CLI diagnostics and safe manifest cleanup
-/// are separate Wave 1 acceptance work.
-pub fn lower_project(project: &Project) -> Result<Package, ProjectLowerError> {
-    let parsed = project::parse_loaded(project);
-    let diagnostics = project::check_bodies(project, &parsed).map_err(ProjectLowerError::Check)?;
-    if diagnostics.iter().any(|d| d.severity == Severity::Error) {
-        return Err(ProjectLowerError::Diagnostics(diagnostics));
-    }
-    let entry = parsed.files.first().ok_or(ProjectLowerError::NoProgram)?;
-    if entry.kind != FileKind::Program {
-        return Err(ProjectLowerError::NoProgram);
-    }
-    let body = entry
-        .body
-        .as_ref()
-        .ok_or(ProjectLowerError::MissingDeclaration)?;
-    let catalog: BTreeMap<_, _> = parsed
+/// Every file's own enums and records, by the names Rust has for them.
+fn rust_names(parsed: &project::ParsedProject) -> BTreeMap<String, RustNames> {
+    parsed
         .files
         .iter()
         .filter_map(|f| {
@@ -130,7 +122,122 @@ pub fn lower_project(project: &Project) -> Result<Package, ProjectLowerError> {
                 control::rust_enum_names(&b.enums, &b.records),
             ))
         })
-        .collect();
+        .collect()
+}
+
+/// The project's files, when its bodies check.
+fn checked(project: &Project) -> Result<project::ParsedProject, ProjectLowerError> {
+    let parsed = project::parse_loaded(project);
+    let diagnostics = project::check_bodies(project, &parsed).map_err(ProjectLowerError::Check)?;
+    if diagnostics.iter().any(|d| d.severity == Severity::Error) {
+        return Err(ProjectLowerError::Diagnostics(diagnostics));
+    }
+    Ok(parsed)
+}
+
+/// One module as a Rust file, and the line in the crate root that declares it.
+fn module_file(
+    parsed: &project::ParsedProject,
+    file: &ParsedProjectFile,
+    catalog: &BTreeMap<String, RustNames>,
+    component: Option<&project::ComponentSource>,
+    visibility: &str,
+    root: &mut String,
+) -> Result<(String, String), ProjectLowerError> {
+    let module = &file
+        .body
+        .as_ref()
+        .ok_or(ProjectLowerError::MissingDeclaration)?
+        .name;
+    // Cargo reserves src/main.rs and auto-discovers src/lib.rs.
+    // Valid modules with those names use a distinct subdirectory; their
+    // Rust namespace remains the actual Mzizi module name.
+    let reserved = matches!(module.as_str(), "main" | "lib");
+    let leaf = if reserved {
+        format!("modules/{module}.rs")
+    } else {
+        format!("{module}.rs")
+    };
+    root.push('\n');
+    if reserved {
+        let _ = writeln!(root, "#[path = {leaf:?}]");
+    }
+    let _ = writeln!(root, "{visibility}mod {};", ident(module));
+    let (sites, code) = lower_file(parsed, file, catalog, component)?;
+    Ok((
+        format!("src/{leaf}"),
+        format!(
+            "// Generated by mz from {:?}.\nuse crate::*;\n\n{sites}{code}",
+            (component.filter(|_| file.file == parsed.entry)).map_or(&file.file, |c| &c.file)
+        ),
+    ))
+}
+
+/// Check and lower a module, with the modules it imports, to a dependency-free Cargo library
+/// that Rust calls (RFC-0014 §6.7). Each module is a `pub mod` and each `public` declaration
+/// is `pub`. Without a float and without `print` the crate is `no_std`, so a WebAssembly
+/// module or a phone app carries only the rules.
+pub fn lower_library(project: &Project) -> Result<Package, ProjectLowerError> {
+    let parsed = checked(project)?;
+    let entry = parsed.files.first().ok_or(ProjectLowerError::NoProgram)?;
+    if entry.kind != FileKind::Module {
+        return Err(ProjectLowerError::NoModule);
+    }
+    let name = entry
+        .body
+        .as_ref()
+        .ok_or(ProjectLowerError::MissingDeclaration)?
+        .name
+        .clone();
+    let catalog = rust_names(&parsed);
+    let mut mods = String::new();
+    let mut files = Vec::new();
+    for file in &parsed.files {
+        files.push(module_file(
+            &parsed,
+            file,
+            &catalog,
+            project.component.as_ref(),
+            "pub ",
+            &mut mods,
+        )?);
+    }
+    let source = (project.component.as_ref()).map_or(&entry.file, |c| &c.file);
+    let needs = library::Needs::of(files.iter().map(|(_, text)| text.as_str()));
+    files.insert(
+        0,
+        (
+            "src/lib.rs".to_owned(),
+            library::root(source, &name, needs, &mods),
+        ),
+    );
+    files.insert(
+        0,
+        (
+            "Cargo.toml".to_owned(),
+            library::cargo_manifest(&name, source),
+        ),
+    );
+    let manifest = super::manifest::render(&files);
+    files.push((super::manifest::MANIFEST.to_owned(), manifest));
+    Ok(Package { name, files })
+}
+
+/// Check and lower a project to a dependency-free Cargo binary with actual
+/// sibling Rust files and a runtime emitted only in the crate root.
+/// This is the library lowering API; CLI diagnostics and safe manifest cleanup
+/// are separate Wave 1 acceptance work.
+pub fn lower_project(project: &Project) -> Result<Package, ProjectLowerError> {
+    let parsed = checked(project)?;
+    let entry = parsed.files.first().ok_or(ProjectLowerError::NoProgram)?;
+    if entry.kind != FileKind::Program {
+        return Err(ProjectLowerError::NoProgram);
+    }
+    let body = entry
+        .body
+        .as_ref()
+        .ok_or(ProjectLowerError::MissingDeclaration)?;
+    let catalog = rust_names(&parsed);
     // Reuse the ordinary single-file Cargo manifest exactly, not its Rust
     // program body. All generated modules still build offline.
     let cargo = (
@@ -141,42 +248,12 @@ pub fn lower_project(project: &Project) -> Result<Package, ProjectLowerError> {
         "// Generated by mz from {:?}. Do not edit; regenerate the project.\n",
         entry.file
     );
-    root.push_str(RUNTIME);
-    root.push_str(collections::COLLECTIONS_RUNTIME);
-    root.push('\n');
-    root.push_str(FLOAT_TEXT_RUNTIME);
-    root.push('\n');
-    root.push_str(OPS_RUNTIME);
+    root.push_str(&program_runtime());
     let mut files = vec![cargo];
     for file in parsed.files.iter().skip(1) {
-        let module = &file
-            .body
-            .as_ref()
-            .ok_or(ProjectLowerError::MissingDeclaration)?
-            .name;
-        // Cargo reserves src/main.rs and auto-discovers src/lib.rs.
-        // Valid modules with those names use a distinct subdirectory; their
-        // Rust namespace remains the actual Mzizi module name.
-        let reserved = matches!(module.as_str(), "main" | "lib");
-        let leaf = if reserved {
-            format!("modules/{module}.rs")
-        } else {
-            format!("{module}.rs")
-        };
-        if reserved {
-            let _ = writeln!(root, "\n#[path = {leaf:?}]");
-        } else {
-            root.push('\n');
-        }
-        let _ = writeln!(root, "mod {};", ident(module));
-        let (sites, code) = lower_file(&parsed, file, &catalog)?;
-        let content = format!(
-            "// Generated by mz from {:?}.\nuse crate::*;\n\n{sites}{code}",
-            file.file
-        );
-        files.push((format!("src/{leaf}"), content));
+        files.push(module_file(&parsed, file, &catalog, None, "", &mut root)?);
     }
-    let (sites, code) = lower_file(&parsed, entry, &catalog)?;
+    let (sites, code) = lower_file(&parsed, entry, &catalog, None)?;
     root.push('\n');
     root.push_str(&sites);
     root.push_str(&code);

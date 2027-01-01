@@ -47,10 +47,12 @@ pub fn variant_owner<'e>(
 }
 
 /// The names each enum declares: reserved words (`MZ0921`), an enum or variant declared
-/// twice (`MZ0704`), and an enum that shares a `fn`'s name (`MZ0904`).
+/// twice (`MZ0704`), and an enum that shares a `fn`'s name (`MZ0904`). A `component`'s module
+/// names every variant with its enum, so one may be called `list` or `text`.
 pub(super) fn check_enums(
     enums: &[EnumDecl],
     fns: &BTreeMap<&str, &FnDecl>,
+    component: bool,
     file: &str,
 ) -> Vec<Diagnostic> {
     let mut diags = Vec::new();
@@ -100,7 +102,7 @@ pub(super) fn check_enums(
                     *at,
                     format!("variant `{v}` of `enum {n}` cannot be named so: {why}"),
                 ));
-            } else if BUILT_IN_NAMES.contains(&v) {
+            } else if BUILT_IN_NAMES.contains(&v) && !component {
                 diags.push(Diagnostic::error(
                     "MZ0921",
                     file,
@@ -471,9 +473,10 @@ impl FnCheck<'_> {
         if self.enums.iter().any(|e| e.name == name) {
             return Some(format!("`{name}` is an enum of this program"));
         }
+        // An imported enum's variants are written with their module, so they take no name here.
         self.enums
             .iter()
-            .find(|e| e.has(name))
+            .find(|e| !e.name.contains('.') && e.has(name))
             .map(|e| format!("`{name}` is a variant of `enum {}`", e.name))
     }
 
@@ -527,7 +530,10 @@ impl FnCheck<'_> {
                 self.condition(cond, t, "while");
                 self.whens.push(block_at);
                 self.loops += 1;
+                let known = self.narrowed.len();
+                self.learn(cond, true);
                 self.scoped(body);
+                self.narrowed.truncate(known);
                 self.loops -= 1;
                 self.whens.pop();
             }
@@ -757,6 +763,19 @@ impl FnCheck<'_> {
         if matches!(e.kind, ExprKind::When { .. } | ExprKind::Match { .. }) {
             return self.block_value(e, want);
         }
+        // Where an `option(T)` is expected, `none` is its absence, and a `T` is a value that
+        // is there: nothing is written round it (RFC-0013 §8).
+        if let Ty::Option(inner) = want {
+            if matches!(e.kind, ExprKind::None) {
+                return want;
+            }
+            let t = self.expr_want(e, *inner);
+            return if t == *inner && !t.has_error() {
+                want
+            } else {
+                t
+            };
+        }
         if matches!(e.kind, ExprKind::List(_) | ExprKind::MapLit(_)) {
             return self.bracket(e, want);
         }
@@ -864,16 +883,24 @@ impl FnCheck<'_> {
         match &e.kind {
             ExprKind::When { arms, otherwise } => {
                 let mut ty = None;
+                // As in a statement: each condition and branch is read knowing the
+                // conditions before it did not hold (§8).
+                let known = self.narrowed.len();
                 for (c, v) in arms {
                     let t = self.expr(c);
                     self.condition(c, t, "when");
+                    let before = self.narrowed.len();
+                    self.learn(c, true);
                     let vt = self.expr_want(v, branch_want(want, ty, v));
+                    self.narrowed.truncate(before);
                     self.branch(&mut ty, v, vt, "when");
+                    self.learn(c, false);
                 }
                 if let Some(o) = otherwise {
                     let vt = self.expr_want(o, branch_want(want, ty, o));
                     self.branch(&mut ty, o, vt, "when");
                 }
+                self.narrowed.truncate(known);
                 ty.unwrap_or(Ty::Error)
             }
             ExprKind::Match {

@@ -34,7 +34,7 @@ fn fail(message: impl Into<String>) -> RunError {
 fn valid_generated_path(path: &str) -> bool {
     if matches!(
         path,
-        "Cargo.toml" | "src/main.rs" | "src/modules/main.rs" | "src/modules/lib.rs"
+        "Cargo.toml" | "src/main.rs" | "src/lib.rs" | "src/modules/main.rs" | "src/modules/lib.rs"
     ) {
         return true;
     }

@@ -90,8 +90,8 @@ impl P {
             let value = match self.peek().clone() {
                 Tok::Int(v) => Some(ExprKind::Int(v)),
                 Tok::Keyword(b @ ("true" | "false")) => Some(ExprKind::Bool(b == "true")),
-                Tok::Str(raw) if !raw.contains('{') => {
-                    // `text` decodes the escapes; with no `{` there is no interpolation.
+                Tok::Str(raw) if !interpolates(&raw) => {
+                    // `text` decodes the escapes; with no open `{` there is no interpolation.
                     let parts = self.text(&raw, at);
                     Some(ExprKind::Text(parts))
                 }
@@ -636,4 +636,22 @@ impl P {
             }
         }
     }
+}
+
+/// Whether a text as written holds a `{` that is not escaped.
+fn interpolates(raw: &str) -> bool {
+    let mut chars = raw.chars();
+    while let Some(c) = chars.next() {
+        match c {
+            // `\u{20AC}` has braces of its own.
+            '\\' => {
+                if chars.next() == Some('u') && chars.clone().next() == Some('{') {
+                    chars.find(|c| *c == '}');
+                }
+            }
+            '{' => return true,
+            _ => {}
+        }
+    }
+    false
 }

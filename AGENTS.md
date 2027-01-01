@@ -11,7 +11,7 @@
 its compiler (`mz`, written in Rust), a research prototype in Phase 0 of the Mzizi research
 charter. Its one goal is building Mzizi as a language that stands against the best existing
 language for each kind of task ([`CHARTER.md`](./CHARTER.md) §1, v0.4). "Compiles to Rust" is
-the design, not the state: `mz build` lowers a `service` to a local Rust + axum package, and `mz build` and `mz run` lower a `program` with Tier 1 as built (C1–C10 in [`LANGUAGE-TRACKER.md`](./LANGUAGE-TRACKER.md): `int`, `float`, `bool` and `text`, `list`, `map` and `set`, `option` read with `otherwise`, records with methods, enums with columns, functions, `let` / `var`, `when` / `else when`, `match`, `for each`, `while`, `break`, `continue`, `result(T, E)`, `return error(e)`, `try`, and the number and text methods; not RFC-0013 §18.2's unbuilt follow-ups, such as `option(T)` written as a type) to a dependency-free Rust package; no component lowers, and there is no Workers, WebAssembly or Containers target. The harness is the core of the language
+the design, not the state: `mz build` lowers a `service` to a local Rust + axum package, and `mz build` and `mz run` lower a `program` with Tier 1 as built (C1–C10 in [`LANGUAGE-TRACKER.md`](./LANGUAGE-TRACKER.md): `int`, `float`, `bool` and `text`, `list`, `map` and `set`, `option` read with `otherwise`, records with methods, enums with columns, functions, `let` / `var`, `when` / `else when`, `match`, `for each`, `while`, `break`, `continue`, `result(T, E)`, `return error(e)`, `try`, and the number and text methods; not RFC-0013 §18.2's unbuilt follow-ups, such as `try … via`) to a dependency-free Rust package. `mz build --lib` lowers a `module` or a `component` to a Rust library, and a component's returns its markup as text: no handler, no state, no other component inside it. There is no Workers, WebAssembly or Containers target. The harness is the core of the language
 ([RFC-0012](./design/RFC-0012-harness.md), a draft). `benchmarks/harness/` is a different
 thing, always called "the benchmark harness". It is **not** the component registry
 (`mzizi-dev/mzizi-registry`) and does not depend on it or any other repo in the org: this
@@ -30,7 +30,7 @@ tied the arms, and the ~7B open-weight model did worse in Mzizi on all three met
 run has not happened; [`benchmarks/READINESS.md`](./benchmarks/READINESS.md) says what it still
 waits on. Report results as they fell. "Designed for" is fine; "faster" or "better" is not.
 Do not write or accept a commit message, PR description, or comment that implies otherwise — "compiles to Rust" (only a
-`service` and a `program` lower, and a program only in Tier 1's narrow form; no component does, and most of Tier 2 and Tier 3 does not exist: modules only in RFC-0014's Wave 1 form, and no standard library or concurrency), "the benchmark shows", "production
+`service`, a `program`, a `module` and a `component` lower, each in the narrow form the tracker gives: a component to a library that returns markup; and most of Tier 2 and Tier 3 does not exist: modules only in RFC-0014's Wave 1 form, and no standard library or concurrency), "the benchmark shows", "production
 ready" are all false today and this project treats overclaiming as a defect class, not a
 style nit. State what is tested (`cargo test`, gated in CI) separately from what is designed
 (the RFCs). Where an RFC and the code disagree, **the code is the fact** — see
@@ -93,7 +93,7 @@ cd compiler
 cargo fmt -- --check
 cargo clippy --all-targets -- -D warnings
 cargo test
-for f in ../examples/*.mz; do
+for f in ../examples/*.mz ../examples/components/*.mz ../examples/components/*/*.mz; do
   echo "checking $f"
   cargo run --quiet --features driver --bin mz-driver -- check "$f"
 done
@@ -101,7 +101,7 @@ for f in ../primitives/*.mz; do
   echo "checking $f"
   cargo run --quiet --features driver --bin mz-driver -- check "$f"
 done
-for f in ../examples/*.mz ../primitives/*.mz; do
+for f in ../examples/*.mz ../examples/components/*/*_card.mz ../primitives/*.mz; do
   echo "evaluating $f"
   cargo run --quiet --features driver --bin mz-driver -- contract "$f"
 done

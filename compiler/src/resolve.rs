@@ -30,11 +30,15 @@ pub enum Ty {
     Bool,
     /// `int`.
     Int,
+    /// `float`.
+    Float,
     /// `text`.
     Text,
-    /// A declared enum.
+    /// `content`: markup the caller drew, which a view places by the prop's name alone.
+    Content,
+    /// A declared enum, or an imported module's: `registration.news`.
     Enum(String),
-    /// A declared record.
+    /// A declared record, or an imported module's.
     Record(String),
     /// `list(T)`.
     List(Box<Ty>),
@@ -44,6 +48,9 @@ pub enum Ty {
     Event(Option<Box<Ty>>),
     /// A `fn` of this component, as an event-wiring target.
     Fn,
+    /// A type only a module can declare, as written there: `map(text, int)`. A view cannot
+    /// show one.
+    Other(String),
     /// Something that already produced a diagnostic. Accepted everywhere, so an error is
     /// reported once rather than at every use.
     Unknown,
@@ -54,8 +61,10 @@ impl fmt::Display for Ty {
         match self {
             Ty::Bool => f.write_str("bool"),
             Ty::Int => f.write_str("int"),
+            Ty::Float => f.write_str("float"),
             Ty::Text => f.write_str("text"),
-            Ty::Enum(name) | Ty::Record(name) => f.write_str(name),
+            Ty::Content => f.write_str("content"),
+            Ty::Enum(name) | Ty::Record(name) | Ty::Other(name) => f.write_str(name),
             Ty::List(t) => write!(f, "list({t})"),
             Ty::Option(t) => write!(f, "option({t})"),
             Ty::Event(None) => f.write_str("event(none)"),
@@ -71,12 +80,12 @@ impl Ty {
     fn is_scalar(&self) -> bool {
         matches!(
             self,
-            Ty::Bool | Ty::Int | Ty::Text | Ty::Enum(_) | Ty::Unknown
+            Ty::Bool | Ty::Int | Ty::Float | Ty::Text | Ty::Enum(_) | Ty::Unknown
         )
     }
 }
 
-const BUILTINS: &[&str] = &["bool", "int", "text"];
+const BUILTINS: &[&str] = &["bool", "int", "float", "text", "content"];
 const CONSTRUCTORS: &[&str] = &["list", "option", "event"];
 
 /// Type names other languages use for Mzizi's built-ins. Each maps to exactly one Mzizi
@@ -97,7 +106,36 @@ const ALIASES: &[(&str, &str)] = &[
     ("u64", "int"),
     ("usize", "int"),
     ("isize", "int"),
+    ("f32", "float"),
+    ("f64", "float"),
+    ("double", "float"),
 ];
+
+/// What a component's imports give it: the public types of the modules it names, and of the
+/// modules those name, each by its qualified name (`registration.screen`).
+#[derive(Debug, Default)]
+pub struct Imported {
+    /// The modules this component imports itself. Only these can be named in it.
+    pub modules: BTreeSet<String>,
+    /// Public enums, named `module.enum`.
+    pub enums: Vec<EnumDecl>,
+    /// Public records, named `module.record`, with their fields' types.
+    pub records: BTreeMap<String, Vec<(String, Ty)>>,
+    /// Types that exist and are not public, for the message that says so.
+    pub private: BTreeSet<String>,
+}
+
+/// Every name's type, for a pass that runs after [`resolve`] found no error: the lowering
+/// and the renderer read a path with the same tables the checker did.
+#[derive(Debug)]
+pub struct Tables {
+    /// Record name to its fields, in declaration order.
+    pub records: BTreeMap<String, Vec<(String, Ty)>>,
+    /// `(enum, column)` to the column's type.
+    pub columns: BTreeMap<(String, String), Ty>,
+    /// Prop name to its type.
+    pub props: BTreeMap<String, Ty>,
+}
 
 /// Where a type is written, which decides what it may be.
 #[derive(Clone, Copy, PartialEq)]
@@ -131,16 +169,38 @@ struct Scope {
 }
 
 /// Resolve every name and type in `component`, returning one diagnostic per problem.
+///
+/// Nothing is read from disk, so a component that imports a module is checked with
+/// [`resolve_with`], which `mz check` does through [`crate::project::inspect_path`].
 pub fn resolve(component: &Component, file: &str) -> Vec<Diagnostic> {
-    let mut r = Resolver {
-        c: component,
-        file: file.to_string(),
-        diags: Vec::new(),
-        records: BTreeMap::new(),
-        columns: BTreeMap::new(),
-        props: BTreeMap::new(),
-        all_bindings: BTreeSet::new(),
-    };
+    let mut diags = resolve_with(component, file, &Imported::default());
+    diags.extend(component.imports.iter().map(|(name, span)| {
+        Diagnostic::error(
+            "MZ1002",
+            file,
+            *span,
+            format!("`import {name}` is read from `{name}.mz` beside this file, and this check was given the text of one file only"),
+        )
+    }));
+    diags
+}
+
+/// The types [`resolve_with`] gave every record field, column and prop.
+pub fn tables(component: &Component, imported: &Imported) -> Tables {
+    let mut r = Resolver::new(component, "", imported);
+    r.record_fields();
+    r.enum_columns();
+    r.prop_types();
+    Tables {
+        records: r.records,
+        columns: r.columns,
+        props: r.props,
+    }
+}
+
+/// [`resolve`], with the types of the modules the component imports.
+pub fn resolve_with(component: &Component, file: &str, imported: &Imported) -> Vec<Diagnostic> {
+    let mut r = Resolver::new(component, file, imported);
     fn collect(els: &[Element], out: &mut BTreeSet<String>) {
         for el in els {
             if el.tag == "for"
@@ -175,15 +235,8 @@ pub fn resolve(component: &Component, file: &str) -> Vec<Diagnostic> {
 /// Every record's fields and their resolved types, for checkers outside this module (a
 /// service's record literals, RFC-0011 §3). Diagnostics are [`resolve`]'s to report.
 pub fn record_types(component: &Component) -> BTreeMap<String, Vec<(String, Ty)>> {
-    let mut r = Resolver {
-        c: component,
-        file: String::new(),
-        diags: Vec::new(),
-        records: BTreeMap::new(),
-        columns: BTreeMap::new(),
-        props: BTreeMap::new(),
-        all_bindings: BTreeSet::new(),
-    };
+    let none = Imported::default();
+    let mut r = Resolver::new(component, "", &none);
     r.record_fields();
     r.records
 }
@@ -201,6 +254,7 @@ pub fn alias_or_nearest<'b>(
 
 struct Resolver<'a> {
     c: &'a Component,
+    imported: &'a Imported,
     file: String,
     diags: Vec<Diagnostic>,
     /// Record name → fields, in declaration order.
@@ -215,6 +269,19 @@ struct Resolver<'a> {
 }
 
 impl<'a> Resolver<'a> {
+    fn new(c: &'a Component, file: &str, imported: &'a Imported) -> Self {
+        Self {
+            c,
+            imported,
+            file: file.to_string(),
+            diags: Vec::new(),
+            records: imported.records.clone(),
+            columns: BTreeMap::new(),
+            props: BTreeMap::new(),
+            all_bindings: BTreeSet::new(),
+        }
+    }
+
     fn err(&mut self, code: &'static str, span: Span, say: String) {
         self.diags
             .push(Diagnostic::error(code, &self.file, span, say));
@@ -232,7 +299,11 @@ impl<'a> Resolver<'a> {
     }
 
     fn find_enum(&self, name: &str) -> Option<&'a EnumDecl> {
-        self.c.enums.iter().find(|e| e.name == name)
+        self.c
+            .enums
+            .iter()
+            .chain(&self.imported.enums)
+            .find(|e| e.name == name)
     }
 
     fn is_type_name(&self, name: &str) -> bool {
@@ -370,7 +441,7 @@ impl<'a> Resolver<'a> {
 
     /// A column's type is its first variant's value's type; every other variant must agree.
     fn enum_columns(&mut self) {
-        for e in &self.c.enums {
+        for e in self.c.enums.iter().chain(&self.imported.enums) {
             let Some(first) = e.variants.first() else {
                 continue;
             };
@@ -511,7 +582,17 @@ impl<'a> Resolver<'a> {
         match name {
             "bool" => return Ty::Bool,
             "int" => return Ty::Int,
+            "float" => return Ty::Float,
             "text" => return Ty::Text,
+            "content" if ctx == TyCtx::Prop => return Ty::Content,
+            "content" => {
+                self.err(
+                    "MZ0702",
+                    span,
+                    "`content` is the type of a prop only — what a caller draws is placed in the view, not kept in data".to_string(),
+                );
+                return Ty::Unknown;
+            }
             "list" | "option" => {
                 self.err(
                     "MZ0702",
@@ -541,6 +622,9 @@ impl<'a> Resolver<'a> {
         if self.c.records.iter().any(|r| r.name == name) {
             return Ty::Record(name.to_string());
         }
+        if let Some((module, member)) = name.split_once('.') {
+            return self.imported_ty(name, module, member, span);
+        }
         if let Some((_, to)) = ALIASES.iter().find(|(from, _)| *from == name) {
             self.err_fix(
                 "MZ0701",
@@ -560,10 +644,58 @@ impl<'a> Resolver<'a> {
         let say = match &fix {
             Some((to, _)) => format!("`{name}` is not a type in this file; nearest is `{to}`"),
             None => format!(
-                "`{name}` is not a type — types are bool, int, text, list(T), option(T), and this file's enums and records"
+                "`{name}` is not a type — types are bool, int, float, text, list(T), option(T), and this file's enums and records"
             ),
         };
         self.unknown("MZ0701", span, say, fix.map(|(to, c)| (span, to, c)));
+        Ty::Unknown
+    }
+
+    /// `geometry.point`: a public type of a module this component imports.
+    fn imported_ty(&mut self, name: &str, module: &str, member: &str, span: Span) -> Ty {
+        if !self.c.imports.iter().any(|(m, _)| m == module) {
+            self.err(
+                "MZ0701",
+                span,
+                format!("`{name}` is a type of `module {module}`, which this component does not import: add `import {module}` under its first line"),
+            );
+            return Ty::Unknown;
+        }
+        if !self.imported.modules.contains(module) {
+            // The import itself is what failed, and it is reported there; without a file
+            // to read beside this one ([`resolve`]) the type is unknown, not wrong.
+            return Ty::Unknown;
+        }
+        if self.imported.records.contains_key(name) {
+            return Ty::Record(name.to_string());
+        }
+        if self.imported.private.contains(name) {
+            self.err(
+                "MZ1004",
+                span,
+                format!("`{name}` is private to its module: write `public` before it there"),
+            );
+            return Ty::Unknown;
+        }
+        let prefix = format!("{module}.");
+        let public: Vec<String> = self
+            .imported
+            .records
+            .keys()
+            .chain(self.imported.enums.iter().map(|e| &e.name))
+            .filter_map(|n| n.strip_prefix(&prefix).map(str::to_string))
+            .collect();
+        let fix = nearest(member, public.iter().map(String::as_str));
+        let say = format!(
+            "`module {module}` has no public record or enum `{member}`: {}",
+            list_names(public.iter().map(String::as_str))
+        );
+        self.unknown(
+            "MZ0701",
+            span,
+            say,
+            fix.map(|(to, c)| (span, format!("{module}.{to}"), c)),
+        );
         Ty::Unknown
     }
 
@@ -584,6 +716,15 @@ impl<'a> Resolver<'a> {
                 );
                 return Ty::Unknown;
             }
+        }
+        if *arg == "content" {
+            self.err_fix(
+                "MZ0703",
+                t.span,
+                format!("`{t}` — content is never optional: a caller who passes none leaves it empty; write `content`"),
+                (t.span, arg.to_string(), Confidence::Exact),
+            );
+            return Ty::Unknown;
         }
         if arg.kind == TypeKind::Nothing {
             self.err(
@@ -670,6 +811,8 @@ impl<'a> Resolver<'a> {
             }
             Ty::Int if value.parse::<i64>().is_ok() => {}
             Ty::Int => self.err("MZ0706", value_span, wrong("an integer")),
+            Ty::Float if is_number(value) && value.contains('.') => {}
+            Ty::Float => self.err("MZ0706", value_span, wrong("a number with a point, e.g. `1.0`")),
             Ty::Text if value.starts_with('"') => {}
             Ty::Text => self.err_fix(
                 "MZ0706",
@@ -738,7 +881,7 @@ impl<'a> Resolver<'a> {
                     (whole, format!("{inner_written} = {value}"), Confidence::Exact),
                 );
             }
-            Ty::Record(_) | Ty::Event(_) | Ty::Fn => self.err_fix(
+            Ty::Record(_) | Ty::Event(_) | Ty::Fn | Ty::Content | Ty::Other(_) => self.err_fix(
                 "MZ0706",
                 span,
                 format!("`prop {name}: {ty}` takes no default"),
@@ -1025,6 +1168,16 @@ impl<'a> Resolver<'a> {
                 span,
                 format!("`{shown}` is {ty} — it can be wired to `tap`, not rendered"),
             ),
+            (Ty::Content, _) => self.err(
+                "MZ0711",
+                span,
+                format!("`{shown}` is content, which is not a value — place it by writing `{shown}` alone on a line"),
+            ),
+            (Ty::Other(_), _) => self.err(
+                "MZ0711",
+                span,
+                format!("`{shown}` is {ty}, which a view cannot show — have the module work out the text or list it stands for"),
+            ),
             _ => {}
         }
     }
@@ -1039,6 +1192,14 @@ impl<'a> Resolver<'a> {
             "when" => self.when(el, scope),
             "for" => self.for_each(el, scope),
             _ => {
+                if self.props.get(&el.tag) == Some(&Ty::Content) && !el.attrs.is_empty() {
+                    self.err(
+                        "MZ0711",
+                        el.span,
+                        format!("`{}` is content, which is placed as it is — write its name alone, with no attributes and no `end`", el.tag),
+                    );
+                    return;
+                }
                 for attr in &el.attrs {
                     // An unnamed attr is a word left on the element line itself; the view
                     // grammar has never given those a meaning, and they stay unchecked.
@@ -1049,8 +1210,7 @@ impl<'a> Resolver<'a> {
                         "tap" | "change" => Use::Wire,
                         _ => Use::Attr,
                     };
-                    self.value(attr, use_, scope);
-                    self.attr_alternatives(attr, use_, scope);
+                    self.attribute(attr, use_, scope);
                 }
                 for child in &el.children {
                     self.element(child, scope);
@@ -1059,11 +1219,13 @@ impl<'a> Resolver<'a> {
         }
     }
 
-    /// A conditional attribute's guards and alternatives (RFC-0017 §6, tracker U10): each
-    /// condition is `<name>`, `not <name>` or `<name> is <variant or none>`, and each later
-    /// value is checked as the first is. A plain attribute has neither and costs nothing.
-    fn attr_alternatives(&mut self, attr: &Attr, use_: Use, scope: &Scope) {
+    /// An attribute's value, its conditions and its alternatives (RFC-0017 §6, tracker U10):
+    /// each condition is `<name>`, `not <name>` or `<name> is <variant or none>`, and each
+    /// later value is checked as the first is. After a link whose condition is `<path> is
+    /// none`, the path holds a value: `helped_by = none when hint is none else hint`.
+    fn attribute(&mut self, attr: &Attr, use_: Use, scope: &Scope) {
         if attr.guard.is_none() && attr.otherwise.is_empty() {
+            self.value(attr, use_, scope);
             return;
         }
         if use_ == Use::Wire {
@@ -1079,12 +1241,14 @@ impl<'a> Resolver<'a> {
         }
         let mut links: Vec<&Attr> = vec![attr];
         links.extend(attr.otherwise.iter());
-        for (i, link) in links.iter().enumerate() {
-            if i > 0 {
-                self.value(link, use_, scope);
-            }
+        let mut scope = scope.clone();
+        for link in &links {
+            self.value(link, use_, &scope);
             if let Some(words) = &link.guard {
-                self.attr_condition(words, link.span, scope);
+                self.attr_condition(words, link.span, &scope);
+                if let Some(path) = absence_test(words) {
+                    scope.narrowed.push(path.to_string());
+                }
             }
         }
         // `when` on the last alternative is fine (the attribute is absent when none holds),
@@ -1139,13 +1303,13 @@ impl<'a> Resolver<'a> {
                             self.unknown("MZ0708", v.span, say, fix.map(|(to, c)| (v.span, to, c)));
                         }
                     }
-                    Ty::Option(_) if v.value == "none" => {}
+                    Ty::Option(_) | Ty::List(_) | Ty::Content if v.value == "none" => {}
                     Ty::Unknown => {}
                     other => self.err(
                         "MZ0712",
                         v.span,
                         format!(
-                            "`when {} is {}` — `{}` is {other}; an attribute condition tests an enum's variant or `none` on an option",
+                            "`when {} is {}` — `{}` is {other}; an attribute condition tests an enum's variant, or `none` on an option, a list or content",
                             p.value,
                             clip(&v.value),
                             p.value
@@ -1178,13 +1342,17 @@ impl<'a> Resolver<'a> {
                 );
                 return;
             }
+            if crate::render::is_flag(&attr.name) {
+                self.flag(attr, "a string");
+                return;
+            }
             self.interpolations(attr, scope);
             return;
         }
-        if v.is_empty()
-            || v.parse::<i64>().is_ok()
-            || matches!(v, "true" | "false" | "none" | "nothing")
-        {
+        if v.is_empty() || is_number(v) || matches!(v, "true" | "false" | "none" | "nothing") {
+            if is_number(v) && crate::render::is_flag(&attr.name) {
+                self.flag(attr, "a number");
+            }
             if use_ == Use::Wire {
                 self.err(
                     "MZ0711",
@@ -1198,7 +1366,29 @@ impl<'a> Resolver<'a> {
             return;
         }
         let ty = self.path(v, &attr.segments, attr.span, scope);
+        if crate::render::is_flag(&attr.name)
+            && ty.is_scalar()
+            && ty != Ty::Bool
+            && ty != Ty::Unknown
+        {
+            self.flag(attr, &ty.to_string());
+            return;
+        }
         self.fits(&ty, use_, v, attr.span);
+    }
+
+    /// `disabled = "yes"`: an attribute that is there or not takes a bool.
+    fn flag(&mut self, attr: &Attr, got: &str) {
+        self.err(
+            "MZ0711",
+            attr.span,
+            format!(
+                "`{} = {}` — `{}` is either there or not, so it takes a bool, and this is {got}",
+                attr.name,
+                clip(&attr.value),
+                attr.name
+            ),
+        );
     }
 
     /// Every `{...}` inside a string attribute (RFC-0008 §5).
@@ -1494,7 +1684,7 @@ impl<'a> Resolver<'a> {
                 }
                 false
             }
-            Ty::Option(_) | Ty::List(_) => {
+            Ty::Option(_) | Ty::List(_) | Ty::Content => {
                 if v.value == "none" {
                     return matches!(ty, Ty::Option(_));
                 }
@@ -1921,8 +2111,23 @@ fn is_ident(s: &str) -> bool {
 fn is_literal(v: &str) -> bool {
     v.is_empty()
         || v.starts_with('"')
-        || v.parse::<i64>().is_ok()
+        || is_number(v)
         || matches!(v, "true" | "false" | "none" | "nothing")
+}
+
+/// Whether `v` is a number as written: digits, a sign, one point.
+pub(crate) fn is_number(v: &str) -> bool {
+    v.starts_with(|c: char| c.is_ascii_digit() || c == '-') && v.parse::<f64>().is_ok()
+}
+
+/// The path an attribute condition tests for absence: `hint` in `hint is none`.
+pub(crate) fn absence_test(words: &[Attr]) -> Option<&str> {
+    match words {
+        [path, none] if path.name.is_empty() && none.name == "is" && none.value == "none" => {
+            Some(&path.value)
+        }
+        _ => None,
+    }
 }
 
 /// Quote long source briefly, so `say` stays inside RFC-0001 §4.2's 200-character budget.

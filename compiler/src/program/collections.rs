@@ -55,11 +55,13 @@ impl<'a> FnCheck<'a> {
             "MZ0710",
             e.span,
             format!(
-                "`{}` is an {}, which is `none` when nothing is there, and {how} — give it a default: `{} otherwise <{}>`",
+                "`{}` is an {}, which is `none` when nothing is there, and {how} — give it a default, `{} otherwise <{}>`, or ask first, `when {} is not none`",
                 canonical(e),
                 t.name(),
                 operand_text(e),
-                inner.name()
+                inner.name(),
+                // Only a name or a field keeps its answer for the lines after the question.
+                super::options::path(e).unwrap_or_else(|| "<a name bound to it>".into()),
             ),
         );
         true
@@ -355,44 +357,42 @@ impl<'a> FnCheck<'a> {
         }
     }
 
-    /// `none`, outside `c is none`: an option's absence as a value is the "C4 options"
-    /// follow-up's (RFC-0013 §8, §18.2).
+    /// `none` where nothing says what it is the absence of (RFC-0013 §8): [`Self::expr_want`]
+    /// reads it where an `option(T)` is expected, so here none is.
     pub(super) fn none_value(&mut self, e: &Expr) -> Ty {
         self.err(
-            "MZ0919",
+            "MZ0961",
             e.span,
-            "`none` as a value, and narrowing an option with `when x is none`, are designed (RFC-0013 §8) but not built yet — this slice reads `c is none` (a collection is empty) and `x otherwise d`",
+            "`none` is an option with nothing in it, and no option is expected here — write its type where it is bound: `let x: option(int) = none`",
         );
         Ty::Error
     }
 
-    /// `a is none` and `a is not none` (RFC-0013 §3.3): a collection's emptiness. `side` is
-    /// the operand that is not `none`.
+    /// `a is none` and `a is not none`: whether an option is absent (RFC-0013 §8), or a
+    /// collection is empty (§3.3). `side` is the operand that is not `none`.
     pub(super) fn is_none(&mut self, e: &Expr, side: &Expr) -> Ty {
         let t = self.expr(side);
-        match t {
-            _ if t.is_collection() || t.has_error() => Ty::Bool,
-            Ty::Option(_) => {
-                self.err(
-                    "MZ0919",
-                    e.span,
-                    "narrowing an option with `is none` is designed (RFC-0013 §8) but not built yet — give it a default with `otherwise`",
-                );
-                Ty::Bool
-            }
-            _ => {
-                self.err(
-                    "MZ0912",
-                    e.span,
-                    format!(
-                        "`{}` is {}, which is never `none` — `is none` asks whether a list, a map or a set is empty",
-                        canonical(side),
-                        t.name()
-                    ),
-                );
-                Ty::Bool
-            }
+        if t.is_collection() || t.has_error() || matches!(t, Ty::Option(_)) {
+            return Ty::Bool;
         }
+        let known = super::options::path(side).is_some_and(|p| self.narrowed.contains(&p));
+        self.err(
+            "MZ0912",
+            e.span,
+            if known {
+                format!(
+                    "a `when` above already found `{}` there, so it is never `none` here — delete the question",
+                    canonical(side)
+                )
+            } else {
+                format!(
+                    "`{}` is {}, which is never `none` — `is none` asks whether an option is absent, or a list, a map or a set is empty",
+                    canonical(side),
+                    t.name()
+                )
+            },
+        );
+        Ty::Bool
     }
 
     /// `c is []` and `c.length() is 0`, with their negations: `MZ0962`, whose fix writes

@@ -23,6 +23,7 @@ use crate::resolve::nearest;
 mod collections;
 mod control;
 mod errors;
+pub(crate) mod options;
 mod records;
 mod text;
 
@@ -260,6 +261,8 @@ pub const BUILT_IN_NAMES: &[&str] = &["int", "bool", "text", "list", "option", "
 #[derive(Default)]
 pub(crate) struct BodyNamespace {
     pub(crate) module: bool,
+    /// A component's module (RFC-0017 §10), whose fields and variants have the names it gave them.
+    pub(crate) component: bool,
     pub(crate) imports: Vec<String>,
     pub(crate) functions: Vec<FnDecl>,
     pub(crate) records: Vec<RecordDecl>,
@@ -417,7 +420,12 @@ pub(crate) fn check_with_namespace(
             }
         }
     }
-    diags.extend(control::check_enums(&p.enums, &fns, file));
+    diags.extend(control::check_enums(
+        &p.enums,
+        &fns,
+        namespace.component,
+        file,
+    ));
     for e in &p.enums {
         errors::check_columns(e, file, &mut diags);
     }
@@ -426,7 +434,7 @@ pub(crate) fn check_with_namespace(
         p.records.len(),
         &enums,
         &fns,
-        &namespace.imports,
+        namespace,
         file,
         src,
     ));
@@ -439,7 +447,7 @@ pub(crate) fn check_with_namespace(
 }
 
 /// Why `name` cannot name anything in a program, if it cannot.
-fn reserved_name(name: &str) -> Option<String> {
+pub(crate) fn reserved_name(name: &str) -> Option<String> {
     if CONTEXTUAL_WORDS.contains(&name) {
         return Some(format!("`{name}` is a word of the language (RFC-0013 §1)"));
     }
@@ -523,6 +531,9 @@ struct FnCheck<'a> {
     /// How many `{…}` interpolations enclose the expression being checked: a fix that
     /// writes a string literal cannot go inside one (RFC-0013 §3.6).
     interp: u32,
+    /// The options known to be there at the line being checked, each by its path
+    /// ([`options`], RFC-0013 §8). A block cuts the list back to what it was given.
+    narrowed: Vec<String>,
 }
 
 impl<'a> FnCheck<'a> {
@@ -556,6 +567,7 @@ impl<'a> FnCheck<'a> {
             results: Vec::new(),
             tight: Vec::new(),
             interp: 0,
+            narrowed: Vec::new(),
         };
         cx.collect(&f.body, &mut Vec::new());
         cx
@@ -849,9 +861,14 @@ impl<'a> FnCheck<'a> {
     }
 
     fn block(&mut self, stmts: &[Stmt], tail_value: Option<Span>) {
+        let known = self.narrowed.len();
         for s in stmts {
             self.stmt(s, tail_value);
+            // A guard narrows the rest of the block it is in (RFC-0013 §8).
+            let after = options::after_guard(s, &self.partial, self.loops > 0);
+            self.narrowed.extend(after);
         }
+        self.narrowed.truncate(known);
     }
 
     fn scoped(&mut self, stmts: &[Stmt]) {
@@ -1013,7 +1030,7 @@ impl<'a> FnCheck<'a> {
                 let want = self
                     .visible(name)
                     .map_or(Ty::Error, |i| self.bindings[i].ty);
-                let vt = self.expr_want(value, want);
+                let vt = self.assigned(name, *name_span, value, want);
                 // An option assigned to a `var` that holds one is not used un-narrowed.
                 let vt = if matches!(vt, Ty::Option(_)) && vt == want {
                     vt
@@ -1181,7 +1198,7 @@ impl<'a> FnCheck<'a> {
                             // `option(T)` (`MZ0919`), or a type naming an unknown type (`MZ0701`).
                             // The value is not held to it, so no `MZ0710` advises a default for a
                             // type that cannot be written; it is checked once the signature builds.
-                        } else if self.unhandled(v, t, how) {
+                        } else if t != r.ty && self.unhandled(v, t, how) {
                             // Reported: a result returned where its type does not fit.
                         } else if !t.has_error() && !r.ty.has_error() && t != r.ty {
                             self.err(
@@ -1205,20 +1222,33 @@ impl<'a> FnCheck<'a> {
                 else_whens,
                 otherwise,
             } => {
+                // Each condition is read knowing the ones before it did not hold (§8).
+                let known = self.narrowed.len();
                 let t = self.expr(cond);
                 self.condition(cond, t, "when");
+                self.learn(cond, false);
                 for w in else_whens {
                     let t = self.expr(&w.cond);
                     self.condition(&w.cond, t, "else when");
+                    self.learn(&w.cond, false);
                 }
+                self.narrowed.truncate(known);
                 self.variant_chain(s, cond, else_whens, otherwise.as_deref());
                 self.whens.push((s.span.start_line, s.span.start_col));
-                self.scoped(then);
-                for w in else_whens {
-                    self.scoped(&w.body);
+                let mut before = Vec::new();
+                for (c, body) in std::iter::once((cond, then))
+                    .chain(else_whens.iter().map(|w| (&w.cond, &w.body)))
+                {
+                    self.narrowed.extend(before.iter().cloned());
+                    self.learn(c, true);
+                    self.scoped(body);
+                    self.narrowed.truncate(known);
+                    options::present(c, false, &mut before);
                 }
                 if let Some(o) = otherwise {
+                    self.narrowed.extend(before);
                     self.scoped(o);
+                    self.narrowed.truncate(known);
                 }
                 self.whens.pop();
             }
@@ -1390,8 +1420,15 @@ impl<'a> FnCheck<'a> {
         true
     }
 
-    /// Type an expression, reporting what is wrong with it once.
+    /// Type an expression, reporting what is wrong with it once. An option known to be
+    /// there reads as its value (RFC-0013 §8).
     fn expr(&mut self, e: &Expr) -> Ty {
+        let t = self.expr_as_declared(e);
+        self.narrowed_type(e, t)
+    }
+
+    /// [`Self::expr`], with the type a name or a field was declared with.
+    fn expr_as_declared(&mut self, e: &Expr) -> Ty {
         if let Some(t) = self.text_emptiness(e) {
             return t;
         }
@@ -1540,7 +1577,16 @@ impl<'a> FnCheck<'a> {
             }
             ExprKind::Binary { op, lhs, rhs, .. } => {
                 let l = self.expr(lhs);
+                // The right side of `and` runs only when the left holds, and of `or` only
+                // when it does not, so it is read knowing that (§3.4, §8).
+                let known = self.narrowed.len();
+                match op {
+                    BinOp::And => self.learn(lhs, true),
+                    BinOp::Or => self.learn(lhs, false),
+                    _ => {}
+                }
                 let r = self.expr(rhs);
+                self.narrowed.truncate(known);
                 self.binary(e, *op, lhs, rhs, l, r)
             }
             ExprKind::Error => Ty::Error,
@@ -1837,7 +1883,10 @@ impl<'a> FnCheck<'a> {
                 *t = Ty::Error;
                 continue;
             }
-            if self.unhandled(a, *t, || format!("`{name}` takes the value, not a result")) {
+            // An option is what an `option(T)` parameter takes (§8).
+            if params.get(k) != Some(&*t)
+                && self.unhandled(a, *t, || format!("`{name}` takes the value, not a result"))
+            {
                 *t = Ty::Error;
             }
         }
@@ -2104,7 +2153,26 @@ impl<'a> FnCheck<'a> {
         if rt.is_collection() || matches!(rt, Ty::Option(_)) {
             return self.collection_method(e, recv, rt, name, name_span, args, called);
         }
-        let types: Vec<Ty> = args.iter().map(|a| self.expr(a)).collect();
+        // A record's method takes what it declares, so its arguments are read against that,
+        // as a function's are; every other method's are read on their own.
+        let wants: Vec<Ty> = match rt {
+            Ty::Record(r) => self
+                .records
+                .iter()
+                .find(|d| d.name == r)
+                .and_then(|d| d.method(name))
+                .map(|m| m.params.iter().map(|p| p.ty.ty).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let types: Vec<Ty> = args
+            .iter()
+            .enumerate()
+            .map(|(k, a)| match wants.get(k) {
+                Some(want) => self.expr_want(a, *want),
+                None => self.expr(a),
+            })
+            .collect();
         // `x.to_string()`: a value's text is interpolation (RFC-0013 §3.6), on any value
         // with a text form; on a `text` it is the value itself.
         if name == "to_string" && called && args.is_empty() && has_text_form(rt) {

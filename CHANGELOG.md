@@ -17,6 +17,23 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Added — a component lowers to Rust, and the ticket card is written in Mzizi (#153)
+
+The language work that version 5's 96 parts need, in the order they need it
+(`LANGUAGE-TRACKER.md`, "What version 5's 96 parts need, ranked").
+
+- **`mz build <component.mz> --out <dir> --lib`** writes a dependency-free Rust library that draws the component: `defaults(…)` takes the props with no default and returns the rest, and `html(&props)` returns the markup. The component becomes the source of a `module`, which the program checker and lowering take from there, so a trap names the component's own line ([RFC-0017](./design/RFC-0017-render.md) §10). A view that holds another component is refused, with its line; event wires are left out, as the renderer leaves them out.
+- **`mz build <module.mz> --out <dir> --lib`** writes a library Rust calls ([RFC-0014](./design/RFC-0014-tier2.md) §6.7): `public` is `pub`, a trap is a panic, and it is `no_std` unless a float or `print` is used.
+- **The first whole component:** `examples/components/registration/`, the ticket card's rules (`registration.mz`, `money.mz`) and its drawing (`registration_card.mz`). `compiler/tests/component_lowering.rs` holds its markup to the registry's Rust card.
+- **In a component:** `import <module>` and that module's public types as props; `content` props, placed by name (U2; the call site still waits for the owner); `for each` in the renderer (U8); record, list and float props (U9); an option narrowed by the link of a conditional attribute that tests it (U10); `disabled`, `checked` and the like from a `bool`; 22 element words and the attribute names a form, a time and an icon need (U13, U14).
+- **An address from outside is checked.** An `href`, `src`, `action`, `formaction` or `poster` that the view does not write out is left out unless a browser should open it: `javascript:` never reaches the markup.
+- **In a program or a module:** `option(T)` as a type, `none` as a value, and `when x is not none` (K3, [RFC-0013](./design/RFC-0013-core-language.md) §8), with `examples/options.mz`; `\u{20AC}` in a text literal; an escaped brace in an enum column's text, which was refused.
+
+### Changed — a parameter is lent, not copied (#153)
+
+- The lowering passes a `text`, record, collection or option parameter by reference and copies it where the function keeps it ([RFC-0013](./design/RFC-0013-core-language.md) §14.1, tracker P10). The source, its meaning and every diagnostic are the same.
+- `examples/changelog_renderer.mz`: its `badge` element is now `chip`, a word in the closed table.
+
 ### Fixed — the README and the tracker say that `mz` and the compiler are released (#210)
 
 - **`README.md`** said the crate is 0.0.0 with no release. It is on crates.io, and `mz` is released from [mzizi-cli](https://github.com/mzizi-dev/mzizi-cli) (mzizi-cli#3).

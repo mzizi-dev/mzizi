@@ -10,9 +10,26 @@ pub fn project_command(
     agent: bool,
     release: bool,
 ) -> ExitCode {
+    on_project(command, path, out, agent, release, false)
+}
+
+/// `mz build <file.mz> --out <dir> --lib`: a module (RFC-0014 §6.7) or a component
+/// (RFC-0017 §10), with what it imports, as a Rust library crate.
+pub fn library_command(path: &str, out: &str) -> ExitCode {
+    on_project("build", path, Some(out), false, false, true)
+}
+
+fn on_project(
+    command: &str,
+    path: &str,
+    out: Option<&str>,
+    agent: bool,
+    release: bool,
+    lib: bool,
+) -> ExitCode {
     use crate::{
         project::{FileKind, inspect_path},
-        run::{RunError, build, cache_dir, lower_project, write},
+        run::{RunError, build, cache_dir, lower_library, lower_project, write},
     };
     if agent && command != "check" {
         eprintln!("mz: project --agent is currently supported for check only");
@@ -94,6 +111,14 @@ pub fn project_command(
         let _ = writeln!(stream, "mz: {errors} project errors; no build or run");
         return ExitCode::from(if run { 3 } else { 1 });
     }
+    if let (Some((file, refused)), "build") = (&inspection.refused, command) {
+        eprintln!(
+            "{file}:{}:{}: {}",
+            refused.span.start_line, refused.span.start_col, refused.say
+        );
+        eprintln!("mz: the component checks and does not lower yet; nothing built");
+        return ExitCode::from(1);
+    }
     if command == "check" {
         let _ = writeln!(
             stream,
@@ -106,14 +131,26 @@ pub fn project_command(
         eprintln!("mz: project has no entry");
         return ExitCode::from(2);
     };
-    if entry.kind != FileKind::Program {
+    if lib && entry.kind != FileKind::Module {
         eprintln!(
-            "{}:1:1: error [MZ1007] a module is not an executable program; use its importing entry",
+            "{}:1:1: error [MZ1007] a program is not a library; `--lib` takes a `module` file",
+            entry.file
+        );
+        return ExitCode::from(1);
+    }
+    if !lib && entry.kind != FileKind::Program {
+        eprintln!(
+            "{}:1:1: error [MZ1007] a module is not an executable program; use its importing entry, or `mz build --lib` for a library that Rust calls",
             entry.file
         );
         return ExitCode::from(if run { 3 } else { 1 });
     }
-    let package = match lower_project(&inspection.project) {
+    let lowered = if lib {
+        lower_library(&inspection.project)
+    } else {
+        lower_project(&inspection.project)
+    };
+    let package = match lowered {
         Ok(p) => p,
         Err(e) => {
             eprintln!("mz: project lowering refused: {e:?}");
@@ -129,7 +166,12 @@ pub fn project_command(
             return ExitCode::from(2);
         }
         println!(
-            "mz: built project `{}` into {} ({} source files)",
+            "mz: built {} `{}` into {} ({} source files)",
+            match (&inspection.project.component, lib) {
+                (Some(_), _) => "component",
+                (None, true) => "library",
+                (None, false) => "project",
+            },
             package.name,
             dir.display(),
             inspection.parsed.files.len()

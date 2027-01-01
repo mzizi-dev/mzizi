@@ -29,16 +29,19 @@ use std::process::Command;
 
 use crate::expr::{BinOp, Expr, ExprKind, TextPart, Ty, UnOp, canonical, fold};
 use crate::numbers::FLOAT_TEXT_RUNTIME;
+use crate::program::options::{after_guard, path, present};
 use crate::program::{EnumDecl, FnDecl, Program, RecordDecl, Stmt, StmtKind};
-use crate::text::OPS_RUNTIME;
+use crate::text::{FLOAT_OPS_RUNTIME, OPS_RUNTIME};
 
 mod collections;
+pub mod component;
 mod control;
 mod errors;
+mod library;
 mod manifest;
 mod project;
 mod records;
-pub use project::{ProjectLowerError, lower_project};
+pub use project::{ProjectLowerError, lower_library, lower_project};
 
 /// The generated package, as `(relative path, contents)` pairs.
 #[derive(Debug, PartialEq)]
@@ -56,15 +59,16 @@ impl Package {
     }
 }
 
-/// The runtime every program's `main.rs` starts with, verbatim.
-const RUNTIME: &str = r#"// The runtime's helpers are emitted whole, a program may declare a `fn` it never calls
+/// What the runtime allows: its helpers are emitted whole.
+const ALLOW: &str = r#"// The runtime's helpers are emitted whole, a program may declare a `fn` it never calls
 // or a `var` it never changes (MZ0924 is a warning), and `return` is how Mzizi returns.
 // None of these is a defect, so an inherited `-D warnings` must not fail the build.
 #![allow(unused, clippy::needless_return)]
 
-use std::io::Write as _;
+"#;
 
-/// Where a trap happened, in the `.mz` source.
+/// Where a trap happened (RFC-0013 §14.3).
+const AT_RUNTIME: &str = r#"/// Where a trap happened, in the `.mz` source.
 struct MzAt {
     file: &'static str,
     line: u32,
@@ -72,7 +76,10 @@ struct MzAt {
     text: &'static str,
 }
 
-/// RFC-0013 §4.3: a trap writes one line and exits 101. It is not a panic.
+"#;
+
+/// A program's trap: one line on standard error, then exit status 101.
+const TRAP_RUNTIME: &str = r#"/// RFC-0013 §4.3: a trap writes one line and exits 101. It is not a panic.
 fn mz_trap(at: &MzAt, what: &str) -> ! {
     let mut err = ::std::io::stderr().lock();
     let _ = writeln!(
@@ -83,7 +90,10 @@ fn mz_trap(at: &MzAt, what: &str) -> ! {
     ::std::process::exit(101)
 }
 
-fn mz_add(a: i64, b: i64, at: &MzAt) -> i64 {
+"#;
+
+/// Integer arithmetic that traps.
+const INT_RUNTIME: &str = r#"fn mz_add(a: i64, b: i64, at: &MzAt) -> i64 {
     match a.checked_add(b) {
         Some(v) => v,
         None => mz_trap(at, "integer overflow"),
@@ -163,7 +173,10 @@ fn mz_pow(x: i64, n: i64, at: &MzAt) -> i64 {
     }
 }
 
-/// `f.to_int()` (RFC-0013 §4.4): truncates toward zero; `nan`, the infinities and any value
+"#;
+
+/// A float to an int. It needs `std`, as all of `f64`'s methods do.
+const TO_INT_RUNTIME: &str = r#"/// `f.to_int()` (RFC-0013 §4.4): truncates toward zero; `nan`, the infinities and any value
 /// outside `int` trap.
 fn mz_to_int(x: f64, at: &MzAt) -> i64 {
     let t = x.trunc();
@@ -173,7 +186,10 @@ fn mz_to_int(x: f64, at: &MzAt) -> i64 {
     t as i64
 }
 
-/// `s.repeat(n)` (RFC-0013 §10): traps on a negative `n` or a result too long to hold.
+"#;
+
+/// Text methods that trap, and the text form of a value.
+const TEXT_RUNTIME: &str = r#"/// `s.repeat(n)` (RFC-0013 §10): traps on a negative `n` or a result too long to hold.
 fn mz_repeat(s: &str, n: i64, at: &MzAt) -> String {
     match mz_text_repeat(s, n) {
         Ok(v) => v,
@@ -205,13 +221,19 @@ impl MzText for i64 {
     }
 }
 
-impl MzText for f64 {
+"#;
+
+/// A float's text form.
+const FLOAT_IMPL_RUNTIME: &str = r#"impl MzText for f64 {
     fn mz_text(&self) -> String {
         mz_float_text(*self)
     }
 }
 
-impl MzText for bool {
+"#;
+
+/// The text forms of a bool and of text.
+const TEXT_IMPLS_RUNTIME: &str = r#"impl MzText for bool {
     fn mz_text(&self) -> String {
         self.to_string()
     }
@@ -226,7 +248,10 @@ impl MzText for String {
     }
 }
 
-/// `print`: one line on standard output. A closed pipe exits 141, the shell's status for
+"#;
+
+/// A program's `print`.
+const PRINT_RUNTIME: &str = r#"/// `print`: one line on standard output. A closed pipe exits 141, the shell's status for
 /// it, and never panics as the `println` macro would.
 fn mz_print<T: MzText>(v: &T) {
     let mut out = ::std::io::stdout().lock();
@@ -235,7 +260,10 @@ fn mz_print<T: MzText>(v: &T) {
     }
 }
 
-/// `main` runs on a thread with a 64 MiB stack, so deep recursion has room (§4.3).
+"#;
+
+/// The thread `main` runs on.
+const MAIN_RUNTIME: &str = r#"/// `main` runs on a thread with a 64 MiB stack, so deep recursion has room (§4.3).
 fn main() {
     match ::std::thread::Builder::new()
         .stack_size(64 * 1024 * 1024)
@@ -251,6 +279,32 @@ fn main() {
 }
 "#;
 
+/// The runtime every program's `main.rs` starts with.
+fn program_runtime() -> String {
+    [
+        ALLOW,
+        "use std::io::Write as _;\n\n",
+        AT_RUNTIME,
+        TRAP_RUNTIME,
+        INT_RUNTIME,
+        TO_INT_RUNTIME,
+        TEXT_RUNTIME,
+        FLOAT_IMPL_RUNTIME,
+        TEXT_IMPLS_RUNTIME,
+        PRINT_RUNTIME,
+        MAIN_RUNTIME,
+        collections::COLLECTIONS_RUNTIME,
+        collections::FLOAT_SUM_RUNTIME,
+        "\n",
+        FLOAT_TEXT_RUNTIME,
+        "\n",
+        OPS_RUNTIME,
+        "\n",
+        FLOAT_OPS_RUNTIME,
+    ]
+    .concat()
+}
+
 /// Lower a checked program. Call only on a program with no errors: the lowering never
 /// guesses at a tree the checker rejected.
 pub fn lower(p: &Program, source: &str) -> Package {
@@ -263,11 +317,15 @@ pub fn lower(p: &Program, source: &str) -> Package {
         enums: &p.enums,
         records: &p.records,
         rust_enums: control::rust_enum_names(&p.enums, &p.records),
+        lent: std::collections::BTreeSet::new(),
+        vars: std::collections::BTreeSet::new(),
         types: BTreeMap::new(),
         sites: Vec::new(),
         ret: Ty::Nothing,
         exports: std::collections::BTreeSet::new(),
         marker_file: None,
+        origins: &[],
+        narrowed: Vec::new(),
     };
     let mut body = String::new();
     for e in &p.enums {
@@ -285,12 +343,7 @@ pub fn lower(p: &Program, source: &str) -> Package {
         main,
         "// Generated by `mz` from `{source}` (RFC-0013 §14). Do not edit; regenerate it with\n// `mz build {source} --out <dir>`.\n"
     );
-    main.push_str(RUNTIME);
-    main.push_str(collections::COLLECTIONS_RUNTIME);
-    main.push('\n');
-    main.push_str(FLOAT_TEXT_RUNTIME);
-    main.push('\n');
-    main.push_str(OPS_RUNTIME);
+    main.push_str(&program_runtime());
     if !lw.sites.is_empty() {
         main.push('\n');
     }
@@ -441,6 +494,33 @@ fn int_literal(v: i64) -> String {
     }
 }
 
+/// Whether a value of type `t` is passed as it is: it is copied in a register, or it is an
+/// option of one that is.
+fn by_value(t: Ty) -> bool {
+    match t {
+        Ty::Option(t) => t.is_copy(),
+        t => t.is_copy(),
+    }
+}
+
+/// What an assignment adds to the end of a text ([`Lower::added_to`]).
+enum Added {
+    /// One `String`, made before the text it goes on is touched.
+    Whole(String),
+    /// Each part as a `&str`, added in turn.
+    Each(Vec<String>),
+}
+
+/// Where a value is read in place: a binding, or a field of one.
+struct Place {
+    /// The place in Rust.
+    rust: String,
+    /// It is a binding, not a field or an option's value.
+    name: bool,
+    /// What `rust` names is a reference.
+    lent: bool,
+}
+
 struct Lower<'a> {
     fns: &'a BTreeMap<&'a str, &'a FnDecl>,
     /// The program's enums, which a bare variant name resolves against.
@@ -449,6 +529,12 @@ struct Lower<'a> {
     records: &'a [RecordDecl],
     /// Each enum's and each record's Rust name, and each enum's variants' (RFC-0013 §14.2).
     rust_enums: BTreeMap<String, (String, BTreeMap<String, String>)>,
+    /// The bindings that are a Rust reference (RFC-0013 §14.1): a parameter whose value is
+    /// not copied in a register, and the element of a list read in place. Reading one as a
+    /// value copies it, as reading any other binding does.
+    lent: std::collections::BTreeSet<String>,
+    /// The `var`s, whose value can change while something holds it.
+    vars: std::collections::BTreeSet<String>,
     /// The type of every binding in the function being lowered. A name is bound at most
     /// once in a function (RFC-0013 §5.3), so one map per function is exact.
     types: BTreeMap<String, Ty>,
@@ -459,11 +545,24 @@ struct Lower<'a> {
     /// Top-level declarations exported by the current module.
     exports: std::collections::BTreeSet<String>,
     marker_file: Option<&'a str>,
+    /// For each line of a module written for a component, where the component wrote it.
+    origins: &'a [crate::diagnostic::Span],
+    /// The options known to be there where the cursor stands, by path: the checker's list
+    /// ([`crate::program::options`]), rebuilt from the same conditions.
+    narrowed: Vec<String>,
 }
 
 impl Lower<'_> {
+    /// The place a span of this file came from: itself, or the component line a module's
+    /// line was written for ([`component`]).
+    fn origin(&self, span: crate::diagnostic::Span) -> crate::diagnostic::Span {
+        let line = usize::try_from(span.start_line).unwrap_or(0);
+        (self.origins.get(line.wrapping_sub(1)).copied()).unwrap_or(span)
+    }
+
     fn marker(&self, out: &mut String, span: crate::diagnostic::Span) {
         if let Some(file) = self.marker_file {
+            let span = self.origin(span);
             let _ = writeln!(out, "// @mz {file}:{}:{}", span.start_line, span.start_col);
         }
     }
@@ -499,13 +598,71 @@ impl Lower<'_> {
             ),
             Ty::Set(t) => format!("::std::collections::BTreeSet<{}>", self.rust_type(*t)),
             Ty::Func(sig) => {
-                let params: Vec<String> = sig.params.iter().map(|p| self.rust_type(*p)).collect();
+                let params: Vec<String> = sig.params.iter().map(|p| self.param_type(*p)).collect();
                 match sig.ret {
                     Ty::Nothing => format!("fn({})", params.join(", ")),
                     r => format!("fn({}) -> {}", params.join(", "), self.rust_type(r)),
                 }
             }
             Ty::Nothing | Ty::Error => "()".to_string(),
+        }
+    }
+
+    /// A parameter's type as Rust: a reference to a value that is not copied in a register
+    /// (RFC-0013 §14.1). Nobody can tell: a parameter cannot be assigned, so the callee never
+    /// changes what it was lent, and the caller waits while it is read.
+    fn param_type(&self, t: Ty) -> String {
+        match t {
+            t if by_value(t) => self.rust_type(t),
+            Ty::Text => "&str".to_string(),
+            t => format!("&{}", self.rust_type(t)),
+        }
+    }
+
+    /// Bind `name` to an owned value of type `t`.
+    fn own(&mut self, name: &str, t: Ty) {
+        self.lent.remove(name);
+        self.vars.remove(name);
+        self.types.insert(name.to_string(), t);
+    }
+
+    /// Bind `name` to a reference to a value of type `t`.
+    fn lend(&mut self, name: &str, t: Ty) {
+        self.own(name, t);
+        self.lent.insert(name.to_string());
+    }
+
+    /// Bind a parameter, and write it as Rust declares it.
+    fn param(&mut self, name: &str, t: Ty) -> String {
+        if by_value(t) {
+            self.own(name, t);
+        } else {
+            self.lend(name, t);
+        }
+        format!("{}: {}", ident(name), self.param_type(t))
+    }
+
+    /// An argument for a parameter of type `want`: a value, or a reference to one.
+    fn arg(&mut self, e: &Expr, want: Ty) -> String {
+        if by_value(want) || want.has_error() {
+            return self.expr_want(e, want);
+        }
+        let as_it_is = self.ty(e) == want
+            && !matches!(
+                e.kind,
+                ExprKind::List(_)
+                    | ExprKind::MapLit(_)
+                    | ExprKind::None
+                    | ExprKind::When { .. }
+                    | ExprKind::Match { .. }
+            );
+        if as_it_is {
+            return self.seen(e);
+        }
+        let v = self.expr_want(e, want);
+        match want {
+            Ty::Text => format!("({v}).as_str()"),
+            _ => format!("&({v})"),
         }
     }
 
@@ -516,10 +673,7 @@ impl Lower<'_> {
         let params: Vec<String> = f
             .params
             .iter()
-            .map(|p| {
-                self.types.insert(p.name.clone(), p.ty.ty);
-                format!("{}: {}", ident(&p.name), self.rust_type(p.ty.ty))
-            })
+            .map(|p| self.param(&p.name, p.ty.ty))
             .collect();
         let ret = f
             .ret
@@ -549,9 +703,13 @@ impl Lower<'_> {
     }
 
     fn block(&mut self, stmts: &[Stmt], depth: usize, out: &mut String) {
+        let known = self.narrowed.len();
         for s in stmts {
             self.stmt(s, depth, out);
+            // The program is checked, so no `match` misses a case, and every `break` is in a loop.
+            self.narrowed.extend(after_guard(s, &[], true));
         }
+        self.narrowed.truncate(known);
     }
 
     fn stmt(&mut self, s: &Stmt, depth: usize, out: &mut String) {
@@ -574,15 +732,38 @@ impl Lower<'_> {
                 ..
             } => {
                 let t = ty.map_or_else(|| self.ty(value), |t| t.ty);
-                self.types.insert(name.clone(), t);
                 let rust = self.rust_type(t);
                 let value = self.expr_want(value, t);
+                self.own(name, t);
+                if *mutable {
+                    self.vars.insert(name.clone());
+                }
                 let _ = writeln!(
                     out,
                     "{pad}let {}{}: {rust} = {value};",
                     if *mutable { "mut " } else { "" },
                     ident(name),
                 );
+            }
+            // `s = "{s}…"` adds to the text `s` holds rather than copying it each time round
+            // a loop. What is added is made first, so it may read `s`.
+            StmtKind::Assign { name, value, .. }
+                if let Some(added) = self.added_to(name, value) =>
+            {
+                let name = ident(name);
+                match added {
+                    Added::Whole(text) => {
+                        let _ = writeln!(
+                            out,
+                            "{pad}{{ let mz_v = {text}; {name}.push_str(mz_v.as_str()); }}"
+                        );
+                    }
+                    Added::Each(pieces) => {
+                        for piece in pieces {
+                            let _ = writeln!(out, "{pad}{name}.push_str({piece});");
+                        }
+                    }
+                }
             }
             StmtKind::Assign { name, value, .. } => {
                 let want = self.types.get(name).copied().unwrap_or(Ty::Error);
@@ -605,16 +786,20 @@ impl Lower<'_> {
                 else_whens,
                 otherwise,
             } => {
+                let known = self.narrowed.len();
                 let _ = writeln!(out, "{pad}if {} {{", self.expr(cond));
-                self.block(then, depth + 1, out);
+                self.knowing(cond, |lw| lw.block(then, depth + 1, out));
+                present(cond, false, &mut self.narrowed);
                 for w in else_whens {
                     let _ = writeln!(out, "{pad}}} else if {} {{", self.expr(&w.cond));
-                    self.block(&w.body, depth + 1, out);
+                    self.knowing(&w.cond, |lw| lw.block(&w.body, depth + 1, out));
+                    present(&w.cond, false, &mut self.narrowed);
                 }
                 if let Some(o) = otherwise {
                     let _ = writeln!(out, "{pad}}} else {{");
                     self.block(o, depth + 1, out);
                 }
+                self.narrowed.truncate(known);
                 let _ = writeln!(out, "{pad}}}");
             }
             StmtKind::Expr(e) => {
@@ -657,8 +842,117 @@ impl Lower<'_> {
         }
     }
 
-    /// An expression's type. The program was checked, so every name is bound.
+    /// What `value` adds to the end of the text `name` holds, when it is a text literal that
+    /// starts with `{name}` and has more after it.
+    fn added_to(&mut self, name: &str, value: &Expr) -> Option<Added> {
+        let ExprKind::Text(parts) = &value.kind else {
+            return None;
+        };
+        let (TextPart::Expr(first), rest) = parts.split_first()? else {
+            return None;
+        };
+        let same = matches!(&first.kind, ExprKind::Name(n) if n == name);
+        let text = self.types.get(name) == Some(&Ty::Text);
+        if !same || !text || rest.is_empty() {
+            return None;
+        }
+        // What is added reads `s` as it was, so it is made whole first where it reads it.
+        let reads = rest.iter().any(|p| match p {
+            TextPart::Expr(e) => canonical(e)
+                .split(|c: char| !c.is_alphanumeric() && c != '_')
+                .any(|word| word == name),
+            TextPart::Lit(_) => false,
+        });
+        Some(if reads {
+            Added::Whole(self.text(rest))
+        } else {
+            Added::Each(self.pieces(rest))
+        })
+    }
+
+    /// Where `e` is read in place, or `None` for anything that makes a new value.
+    fn place_of(&mut self, e: &Expr) -> Option<Place> {
+        let narrowed = self.is_narrowed(e);
+        let place = match &e.kind {
+            ExprKind::Name(n) if self.types.contains_key(n) => Place {
+                rust: ident(n),
+                name: true,
+                lent: n == "self" || self.lent.contains(n),
+            },
+            ExprKind::Field { base, name, .. } if matches!(self.ty(base), Ty::Record(_)) => {
+                let owner = self.place_of(base)?.rust;
+                Place {
+                    rust: format!("{owner}.{}", ident(name)),
+                    name: false,
+                    lent: false,
+                }
+            }
+            _ => return None,
+        };
+        if !narrowed {
+            return Some(place);
+        }
+        // An option known to be there (RFC-0013 §8). The `None` arm is the one the checker
+        // proved is never taken.
+        let by_ref = if place.lent { "" } else { "&" };
+        Some(Place {
+            rust: format!("mz_there({by_ref}{})", place.rust),
+            name: false,
+            lent: true,
+        })
+    }
+
+    /// The value at a place, copied out of it (RFC-0013 §14.1), or `None` where `e` is none.
+    fn read(&mut self, e: &Expr) -> Option<String> {
+        let t = self.ty(e);
+        let Place { rust, name, lent } = self.place_of(e)?;
+        Some(match t {
+            t if t.is_copy() && lent => format!("(*{rust})"),
+            t if t.is_copy() => rust,
+            Ty::Text if name && lent => format!("String::from({rust})"),
+            _ => format!("{rust}.clone()"),
+        })
+    }
+
+    /// `e` as a Rust reference to its value, with no copy of a value that is in a place: a
+    /// `&str` for text and a `&T` for any other `T`.
+    fn seen(&mut self, e: &Expr) -> String {
+        if self.ty(e) == Ty::Text {
+            return self.text_str(e);
+        }
+        match self.place_of(e) {
+            Some(p) if p.lent => p.rust,
+            Some(p) => format!("&{}", p.rust),
+            None => format!("&({})", self.expr(e)),
+        }
+    }
+
+    /// Run `f` knowing what `cond` holding says about options (RFC-0013 §8).
+    fn knowing<T>(&mut self, cond: &Expr, f: impl FnOnce(&mut Self) -> T) -> T {
+        let known = self.narrowed.len();
+        present(cond, true, &mut self.narrowed);
+        let out = f(self);
+        self.narrowed.truncate(known);
+        out
+    }
+
+    /// Whether `e` is an option known to be there, so it is read as its value.
+    fn is_narrowed(&self, e: &Expr) -> bool {
+        !self.narrowed.is_empty()
+            && path(e).is_some_and(|p| self.narrowed.contains(&p))
+            && matches!(self.declared_ty(e), Ty::Option(_))
+    }
+
+    /// An expression's type where it is read: an option known to be there is its value.
     fn ty(&self, e: &Expr) -> Ty {
+        match self.declared_ty(e) {
+            Ty::Option(t) if self.is_narrowed(e) => *t,
+            t => t,
+        }
+    }
+
+    /// An expression's type. The program was checked, so every name is bound.
+    fn declared_ty(&self, e: &Expr) -> Ty {
         match &e.kind {
             ExprKind::Int(_) => Ty::Int,
             ExprKind::Float(_) => Ty::Float,
@@ -735,8 +1029,8 @@ impl Lower<'_> {
 
     /// A trap site for `e`, and its constant's name.
     fn site(&mut self, e: &Expr) -> String {
-        self.sites
-            .push((e.span.start_line, e.span.start_col, canonical(e)));
+        let at = self.origin(e.span);
+        self.sites.push((at.start_line, at.start_col, canonical(e)));
         format!("&MZ_AT_{}", self.sites.len())
     }
 
@@ -753,13 +1047,15 @@ impl Lower<'_> {
         if let Some(Ok(v)) = fold(e) {
             return int_literal(v);
         }
+        if let Some(v) = self.read(e) {
+            return v;
+        }
         match &e.kind {
             ExprKind::Int(v) => int_literal(*v),
             ExprKind::Float(v) => format!("{v:?}f64"),
             ExprKind::Bool(b) => b.to_string(),
             ExprKind::Text(parts) => self.text(parts),
             ExprKind::Name(n) => match self.types.get(n) {
-                Some(t) if !t.is_copy() => format!("{}.clone()", ident(n)),
                 Some(_) => ident(n),
                 None if self.fns.contains_key(n.as_str()) => fn_ident(n),
                 None => self.variant_path(n, None),
@@ -792,8 +1088,13 @@ impl Lower<'_> {
             }
             ExprKind::Call { name, args, .. } => {
                 if name == "print" {
-                    let arg = args.first().map(|a| self.atom(a)).unwrap_or_default();
-                    return format!("mz_print(&{arg})");
+                    return match args.first() {
+                        Some(a) if self.ty(a).is_copy() || self.ty(a) == Ty::Text => {
+                            format!("mz_print(&{})", self.atom(a))
+                        }
+                        Some(a) => format!("mz_print({})", self.seen(a)),
+                        None => "()".to_string(),
+                    };
                 }
                 if name == "error" {
                     let err = self.ret.as_result().map_or(Ty::Error, |(_, err)| err);
@@ -818,7 +1119,7 @@ impl Lower<'_> {
                 let args: Vec<String> = args
                     .iter()
                     .enumerate()
-                    .map(|(k, a)| self.expr_want(a, params.get(k).copied().unwrap_or(Ty::Error)))
+                    .map(|(k, a)| self.arg(a, params.get(k).copied().unwrap_or(Ty::Error)))
                     .collect();
                 let callee = match self.fns.get(name.as_str()) {
                     _ if through_value.is_some() => ident(name),
@@ -881,7 +1182,23 @@ impl Lower<'_> {
                     return cmp;
                 }
                 let rust_op = rust_cmp_op(*op);
-                format!("{} {rust_op} {}", self.atom(lhs), self.atom(rhs))
+                if op.is_comparison() && self.ty(lhs) == self.ty(rhs) && !self.ty(lhs).is_copy() {
+                    let l = self.seen(lhs);
+                    let r = self.seen(rhs);
+                    return format!("{l} {rust_op} {r}");
+                }
+                let l = self.atom(lhs);
+                // The right side of `and` runs only when the left holds, and of `or` only
+                // when it does not (§3.4, §8).
+                let known = self.narrowed.len();
+                match op {
+                    BinOp::And => present(lhs, true, &mut self.narrowed),
+                    BinOp::Or => present(lhs, false, &mut self.narrowed),
+                    _ => {}
+                }
+                let r = self.atom(rhs);
+                self.narrowed.truncate(known);
+                format!("{l} {rust_op} {r}")
             }
             ExprKind::Error => "()".to_string(),
         }
@@ -949,11 +1266,12 @@ impl Lower<'_> {
         let arg = |k: usize| args.get(k).cloned().unwrap_or_default();
         match name {
             "length" => format!("mz_text_length({r})"),
-            "contains" | "starts_with" | "ends_with" => format!("{r}.{name}({})", arg(0)),
+            "contains" => format!("mz_text_seek({r}, {}).is_some()", arg(0)),
+            "starts_with" | "ends_with" => format!("{r}.{name}({})", arg(0)),
             "trim" => format!("{r}.trim().to_string()"),
             "to_upper" => format!("{r}.to_uppercase()"),
             "to_lower" => format!("{r}.to_lowercase()"),
-            "replace" => format!("{r}.replace({}, {})", arg(0), arg(1)),
+            "replace" => format!("mz_text_replace({r}, {}, {})", arg(0), arg(1)),
             "repeat" => {
                 let at = self.site(e);
                 format!("mz_repeat({r}, {}, {at})", arg(0))
@@ -989,39 +1307,45 @@ impl Lower<'_> {
                     .collect();
                 format!("{lit:?}")
             }
-            ExprKind::Name(n) if self.types.get(n) == Some(&Ty::Text) => {
-                format!("{}.as_str()", ident(n))
-            }
-            _ => format!("({}).as_str()", self.expr(e)),
+            _ => match self.place_of(e) {
+                // A lent text is a `&str` already.
+                Some(Place {
+                    rust,
+                    name: true,
+                    lent: true,
+                }) => rust,
+                Some(Place { rust, .. }) => format!("{rust}.as_str()"),
+                None => format!("({}).as_str()", self.expr(e)),
+            },
         }
     }
 
-    /// A text literal: `String::from` when it has no interpolation, else `format!` with
-    /// each value through its text form.
-    fn text(&mut self, parts: &[TextPart]) -> String {
-        let mut fmt = String::new();
-        let mut args = Vec::new();
-        for part in parts {
-            match part {
-                TextPart::Lit(s) => fmt.push_str(&s.replace('{', "{{").replace('}', "}}")),
-                TextPart::Expr(e) => {
-                    fmt.push_str("{}");
-                    let v = self.atom(e);
-                    args.push(format!("MzText::mz_text(&{v})"));
-                }
+    /// Each part of a text literal as a `&str`, a value through its text form.
+    fn pieces(&mut self, parts: &[TextPart]) -> Vec<String> {
+        let piece = |part: &TextPart| match part {
+            TextPart::Lit(s) => format!("{s:?}"),
+            TextPart::Expr(e) if self.ty(e) == Ty::Text => self.text_str(e),
+            TextPart::Expr(e) if self.ty(e).is_copy() => {
+                format!("MzText::mz_text(&{}).as_str()", self.atom(e))
             }
+            TextPart::Expr(e) => format!("MzText::mz_text({}).as_str()", self.seen(e)),
+        };
+        parts.iter().map(piece).collect()
+    }
+
+    /// A text literal: `String::from` when it has one part, else the parts joined.
+    fn text(&mut self, parts: &[TextPart]) -> String {
+        // Written apart rather than with `format!`, whose machinery is larger than most
+        // programs' own text.
+        let pieces = self.pieces(parts);
+        match pieces.as_slice() {
+            [] => "String::new()".to_string(),
+            [one] => match one.strip_suffix(").as_str()") {
+                Some(owned) if owned.starts_with("MzText::mz_text(") => format!("{owned})"),
+                _ => format!("String::from({one})"),
+            },
+            many => format!("[{}].concat()", many.join(", ")),
         }
-        if args.is_empty() {
-            let lit: String = parts
-                .iter()
-                .map(|p| match p {
-                    TextPart::Lit(s) => s.as_str(),
-                    TextPart::Expr(_) => "",
-                })
-                .collect();
-            return format!("String::from({lit:?})");
-        }
-        format!("format!({fmt:?}, {})", args.join(", "))
     }
 }
 

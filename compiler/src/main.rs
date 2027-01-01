@@ -11,6 +11,9 @@
 //! mz ir <file.mz>               every node with its hash and structural path
 //! mz build <file.mz> --out <dir> lower a service to an axum package (RFC-0011 §8), or a
 //!                               program to a dependency-free Rust package (RFC-0013 §14)
+//! mz build <file.mz> --out <dir> --lib  lower a module (RFC-0014 §6.7) or a component
+//!                               (RFC-0017 §10), and what it imports, to a library crate
+//!                               that Rust calls
 //! mz run [--release] <file.mz>  check, lower, build and run a program (RFC-0013 §13)
 //! mz harness version            the protocol and language versions (RFC-0012 §5)
 //! mz harness definition [--agent]  every language-harness entry, as JSON
@@ -46,6 +49,7 @@ use mzizi_lang_compiler::harness;
 use mzizi_lang_compiler::ir::{Store, lower, paths};
 use mzizi_lang_compiler::outline::outline;
 use mzizi_lang_compiler::parse::Program;
+use mzizi_lang_compiler::project;
 use mzizi_lang_compiler::{
     apply_exact_fixes, check, check_contract, check_program, check_with_ast,
 };
@@ -57,6 +61,7 @@ fn main() -> ExitCode {
     }
     let agent = args.iter().any(|a| a == "--agent");
     let release = args.iter().any(|a| a == "--release");
+    let lib = args.iter().any(|a| a == "--lib");
     // `--out <dir>` is `mz build`'s only option with a value.
     let out = match args.iter().position(|a| a == "--out") {
         Some(i) if i + 1 < args.len() => {
@@ -81,7 +86,11 @@ fn main() -> ExitCode {
         }
     };
     if command == "build" && out.is_none() {
-        eprintln!("usage: mz build <file.mz> --out <dir>");
+        eprintln!("usage: mz build <file.mz> --out <dir> [--lib]");
+        return ExitCode::from(2);
+    }
+    if lib && command != "build" {
+        eprintln!("mz: `--lib` is an option of `mz build`");
         return ExitCode::from(2);
     }
 
@@ -105,14 +114,13 @@ fn main() -> ExitCode {
 
     // The project branch is selected only by contextual module syntax, not
     // by every ordinary program.
-    if mzizi_lang_compiler::project::requires_project(&src) {
-        return mzizi_lang_compiler::project::project_command(
-            command,
-            path,
-            out.as_deref(),
-            agent,
-            release,
-        );
+    if let (true, Some(dir)) = (lib, out.as_deref()) {
+        return project::library_command(path, dir);
+    }
+    let importing = project::requires_project(&src);
+    let component = importing && project::is_component(&src);
+    if importing && !(component && !matches!(command, "check" | "build" | "run")) {
+        return project::project_command(command, path, out.as_deref(), agent, release);
     }
 
     // `mz fix`: one pass of every `exact` fix (RFC-0001 §4.3), written back in place, then
@@ -121,7 +129,26 @@ fn main() -> ExitCode {
     // `guess` because it overlapped another may be `exact` on the next check; `mz fix`
     // does one pass, as promised, and the re-check says what is left.
     if command == "fix" {
-        let before = check(&src, path);
+        // A component that imports is checked with what it imports, and only its own file
+        // is fixed.
+        let found = |src: &str| {
+            if component {
+                project::component_report(std::path::Path::new(path)).map(|(_, r)| r)
+            } else {
+                Ok(check(src, path))
+            }
+        };
+        let mut before = match found(&src) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("mz: cannot read {path}: {e}");
+                return ExitCode::from(2);
+            }
+        };
+        if component {
+            let own = file_name(path);
+            before.diagnostics.retain(|d| d.file == own);
+        }
         let applied = before.exact_fixable();
         if applied > 0 {
             let fixed = apply_exact_fixes(&src, &before);
@@ -138,7 +165,13 @@ fn main() -> ExitCode {
             }
         };
         let started = Instant::now();
-        let report = check(&src, path);
+        let report = match found(&src) {
+            Ok(r) => r,
+            Err(e) => {
+                eprintln!("mz: cannot read {path}: {e}");
+                return ExitCode::from(2);
+            }
+        };
         let elapsed = started.elapsed().as_millis();
         if agent {
             print!("{}", report.to_ndjson(elapsed));
@@ -191,9 +224,7 @@ fn main() -> ExitCode {
             return ExitCode::SUCCESS;
         }
         let Some(Program::Service(service)) = program else {
-            eprintln!(
-                "mz: `build` lowers a service or a program; components do not lower yet (RFC-0007 G2.1)"
-            );
+            eprintln!("mz: a component is built as a Rust library: add `--lib` (RFC-0017 §10)");
             return ExitCode::from(2);
         };
         let package = mzizi_lang_compiler::lower::lower(&service, &file_name(path));
@@ -236,7 +267,17 @@ fn main() -> ExitCode {
 
     if command == "contract" {
         let started = Instant::now();
-        let (report, tally) = check_contract(&src, path);
+        let (report, tally) = if importing {
+            match project::component_contract(std::path::Path::new(path)) {
+                Ok(judged) => judged,
+                Err(e) => {
+                    eprintln!("mz: cannot read {path}: {e}");
+                    return ExitCode::from(2);
+                }
+            }
+        } else {
+            check_contract(&src, path)
+        };
         let elapsed = started.elapsed().as_millis();
 
         if agent {
@@ -270,7 +311,18 @@ fn main() -> ExitCode {
 
     // The IR-backed commands all need the tree, so they share one parse.
     if command != "check" {
-        let (component, report) = check_with_ast(&src, path);
+        let checked = if component {
+            project::component_report(std::path::Path::new(path))
+        } else {
+            Ok(check_with_ast(&src, path))
+        };
+        let (component, report) = match checked {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("mz: cannot read {path}: {e}");
+                return ExitCode::from(2);
+            }
+        };
         if component.is_none() {
             // Services and programs have no IR yet (RFC-0011 §13, RFC-0013), so these
             // commands have nothing to print. Saying so is a usage error, not a silent
@@ -399,16 +451,25 @@ fn many(command: &str, dir: &str, agent: bool) -> ExitCode {
                 continue;
             }
         };
-        let (report, tally) = if mzizi_lang_compiler::project::requires_project(&src) {
-            if contract {
+        let (report, tally) = if project::requires_project(&src) {
+            if contract && !project::is_component(&src) {
                 eprintln!(
                     "mz: {path} uses a module project; project contracts are not supported yet"
                 );
                 unreadable += 1;
                 continue;
             }
-            let inspection = match mzizi_lang_compiler::project::inspect_path(file) {
-                Ok(inspection) => inspection,
+            let read = if contract {
+                project::component_contract(file).map(|(r, tally)| (r.diagnostics, tally, true))
+            } else {
+                project::inspect_path(file).map(|i| {
+                    let found: Vec<_> = i.issues.iter().map(|issue| issue.diagnostic()).collect();
+                    let complete = i.is_clean() || i.issues.iter().any(|i| i.is_error());
+                    (found, Default::default(), complete)
+                })
+            };
+            let (found, tally, complete) = match read {
+                Ok(read) => read,
                 Err(e) => {
                     eprintln!("mz: cannot read project {path}: {e}");
                     unreadable += 1;
@@ -421,20 +482,19 @@ fn many(command: &str, dir: &str, agent: bool) -> ExitCode {
                 .parent()
                 .expect("directory traversal found a child path");
             let mut diagnostics = Vec::new();
-            for issue in &inspection.issues {
-                let mut d = issue.diagnostic();
+            for mut d in found {
                 d.file = parent.join(&d.file).to_string_lossy().into_owned();
                 if seen_project.insert(d.to_ndjson()) {
                     diagnostics.push(d);
                 }
             }
-            if !inspection.is_clean() && inspection.issues.iter().all(|i| !i.is_error()) {
+            if !complete {
                 eprintln!("mz: {path} project check did not complete");
                 unreadable += 1;
             }
             (
                 mzizi_lang_compiler::diagnostic::CheckReport { diagnostics },
-                mzizi_lang_compiler::contract::Tally::default(),
+                tally,
             )
         } else if contract {
             check_contract(&src, &path)

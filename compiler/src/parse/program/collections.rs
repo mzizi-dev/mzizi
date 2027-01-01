@@ -4,9 +4,7 @@
 //! (`xs[i]`, §3.7), `xs[i] = v`, and three idioms a model brings: a tuple (`MZ0963`), a
 //! lambda (`MZ0909`) and Python's `x not in xs` (`MZ0910`).
 //!
-//! `option(T)` is read so that a type holding one recovers, and is `MZ0919`: options are
-//! what indexing returns, and writing one as a type is RFC-0013 §18.2's "C4 options"
-//! follow-up.
+//! `option(T)` is read here too (§2, §8), with the other types built from a type.
 
 use super::{P, PROGRAM_NESTING, join};
 use crate::diagnostic::{Confidence, Diagnostic, Span};
@@ -152,22 +150,11 @@ impl P {
                 span,
             };
         }
-        if name == "option" {
-            self.err(
-                "MZ0919",
-                span,
-                "`option(T)` written as a type is designed (RFC-0013 §8) but not built yet — an option is what indexing, `first` and `slice` return, and is read with `otherwise`; the rest of §8 is the \"C4 options\" follow-up",
-            );
-            return TypeRef {
-                ty: Ty::Error,
-                span,
-            };
-        }
         if first.ty.as_result().is_some() || second.is_some_and(|s| s.ty.as_result().is_some()) {
             self.err(
                 "MZ0950",
                 span,
-                "a result is never an element, a key or a value of a collection — match it or `try` it where it is made (RFC-0013 §2)",
+                "a result is never inside an option or a collection — match it or `try` it where it is made (RFC-0013 §2)",
             );
             return TypeRef {
                 ty: Ty::Error,
@@ -195,6 +182,7 @@ impl P {
             match (name, second) {
                 ("map", Some(v)) => Ty::map(first.ty, v.ty),
                 ("set", _) => Ty::set(first.ty),
+                ("option", _) => Ty::option(first.ty),
                 _ => Ty::list(first.ty),
             }
         };

@@ -1,0 +1,8 @@
+1 of at most 10, ga: US$10.00, can send: true
+5 of at most 10, ga: US$50.00, can send: true; says Quantity 5, US$50.00
+9 of at most 10, ga: US$90.00, can send: true; says Quantity 9, US$90.00
+10 of at most 10, ga: US$100.00, can send: true; says Quantity 10, US$100.00
+3 of at most 3, front: US$76.50, can send: true; says Front row chosen. Quantity 3, US$76.50
+3 of at most 3, front: US$76.50, can send: true; says nothing
+the app hears: sent
+1 of at most 10, no ticket: no total, can send: false
