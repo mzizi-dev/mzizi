@@ -6,7 +6,7 @@ Mzizi is **Phase 0 of a research charter**, and the honest description of what e
 is in the README: a prototype front end. The lexer, the recovering parser, the agent
 diagnostic protocol, the content-addressed IR and nine primitives exist and are tested.
 `mz contract` evaluates a contract block: a component's against its own declarations, and a
-`service`'s by running its examples in process. `mz build` lowers a `service` to a local Rust + axum package; no component lowers, and there is no Workers, WebAssembly or Containers target. There is no runtime
+`service`'s by running its examples in process. `mz build` lowers a `service` to a local Rust + axum package; `mz build --lib` lowers a `module` or a `component` to a Rust library, and there is no Workers, WebAssembly or Containers target. There is no runtime
 and no rendering. The Phase 0 benchmark has not run, so **nothing here has been measured against
 the charter's kill criteria** — and [`CHARTER.md`](./CHARTER.md) §4 is explicit that if the
 benchmark does not show a measurable advantage, Phase 1 does not start.
@@ -145,7 +145,7 @@ The `lowering` job gates one lowered service: `mz build` of `examples/registry.m
 compiles, tests and serves. It also runs `mz run` on every example program and diffs its output
 against `examples/<name>.expected`, and runs `benchmarks/perf/run.sh --check-only`, which
 builds each perf-suite program and its two Rust references and checks that all three print the
-committed `.expected`; it times nothing. No component lowers, and there is no runtime and no
+committed `.expected`; it times nothing. A component lowers to a library that returns its markup, and there is no runtime and no
 rendering, so there is nothing more there to gate.
 
 Contract evaluation **is** gated, but read what it proves narrowly. `mz contract` checks a

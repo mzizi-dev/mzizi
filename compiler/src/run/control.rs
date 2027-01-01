@@ -14,6 +14,7 @@ use std::fmt::Write as _;
 
 use super::{Lower, ident};
 use crate::expr::{BinOp, Expr, ExprKind, TextPart, Ty, UnOp, fold, intern};
+use crate::program::options::present;
 use crate::program::{EnumDecl, RecordDecl, Stmt, StmtKind, variant_owner};
 
 /// Names a Rust prelude or derive already takes, which an enum is not emitted as
@@ -203,6 +204,15 @@ impl Lower<'_> {
         if matches!(e.kind, ExprKind::When { .. } | ExprKind::Match { .. }) {
             return self.block_value(e, want);
         }
+        // Where an option is expected (RFC-0013 §8): `none`, an option as it is, or a value,
+        // which is there.
+        if let Ty::Option(inner) = want {
+            return match &e.kind {
+                ExprKind::None => "None".to_string(),
+                _ if self.ty(e) == want => self.expr(e),
+                _ => format!("Some({})", self.expr_want(e, *inner)),
+            };
+        }
         if matches!(e.kind, ExprKind::List(_) | ExprKind::MapLit(_)) {
             return self.bracket(e, want);
         }
@@ -292,11 +302,11 @@ impl Lower<'_> {
     /// The value a `match` is over, as the head of a Rust `match`.
     fn match_head(&mut self, scrutinee: &Expr) -> (String, Ty) {
         let t = self.ty(scrutinee);
-        let head = self.expr(scrutinee);
-        match t {
-            Ty::Text => (format!("({head}).as_str()"), t),
-            _ => (head, t),
-        }
+        let head = match t {
+            Ty::Text => self.text_str(scrutinee),
+            _ => self.expr(scrutinee),
+        };
+        (head, t)
     }
 
     /// The patterns of one `case`, joined with `|`.
@@ -318,6 +328,15 @@ impl Lower<'_> {
             s
         } else {
             format!("({s})")
+        }
+    }
+
+    /// Whether the binding a place starts from is a `var`.
+    fn held_by_a_var(&self, e: &Expr) -> bool {
+        match &e.kind {
+            ExprKind::Name(n) => self.vars.contains(n),
+            ExprKind::Field { base, .. } => self.held_by_a_var(base),
+            _ => false,
         }
     }
 
@@ -359,17 +378,49 @@ impl Lower<'_> {
                         && !self.fns.contains_key("range")
                         && args.len() == 2 =>
                     {
-                        self.types.insert(name.clone(), Ty::Int);
+                        self.own(name, Ty::Int);
                         let a = self.bound(&args[0]);
                         let b = self.bound(&args[1]);
                         format!("{a}..{b}")
                     }
+                    // The characters of a text nothing in the body can change are parts of it.
+                    ExprKind::Method {
+                        recv, name: called, ..
+                    } if called == "chars"
+                        && self.ty(recv) == Ty::Text
+                        && !self.held_by_a_var(recv) =>
+                    {
+                        let text = self.text_str(recv);
+                        self.lend(name, Ty::Text);
+                        format!("mz_text_each({text})")
+                    }
                     // A list: the loop iterates the value it had when it began (§7.3, §14.1).
                     _ => {
                         let el = self.ty(source).element().unwrap_or(Ty::Error);
-                        let list = self.expr(source);
-                        self.types.insert(name.clone(), el);
-                        list
+                        // Nothing in the body can change a list that no `var` holds, so its
+                        // elements are read where they are.
+                        let in_place =
+                            matches!(self.ty(source), Ty::List(_)) && !self.held_by_a_var(source);
+                        match self.place_of(source) {
+                            Some(place) if in_place => {
+                                let list = place.rust;
+                                if el.is_copy() {
+                                    self.own(name, el);
+                                    format!("{list}.iter().copied()")
+                                } else {
+                                    self.lend(name, el);
+                                    match el {
+                                        Ty::Text => format!("{list}.iter().map(String::as_str)"),
+                                        _ => format!("{list}.iter()"),
+                                    }
+                                }
+                            }
+                            _ => {
+                                let list = self.expr(source);
+                                self.own(name, el);
+                                list
+                            }
+                        }
                     }
                 };
                 let _ = writeln!(out, "{pad}for {} in {range} {{", ident(name));
@@ -382,7 +433,7 @@ impl Lower<'_> {
                 } else {
                     let _ = writeln!(out, "{pad}while {} {{", self.expr(cond));
                 }
-                self.block(body, depth + 1, out);
+                self.knowing(cond, |lw| lw.block(body, depth + 1, out));
                 let _ = writeln!(out, "{pad}}}");
             }
             StmtKind::Break => {
@@ -401,18 +452,21 @@ impl Lower<'_> {
         match &e.kind {
             ExprKind::When { arms, otherwise } => {
                 let mut t = String::new();
+                let known = self.narrowed.len();
                 for (k, (c, v)) in arms.iter().enumerate() {
                     if k > 0 {
                         t.push_str(" else ");
                     }
-                    let c = self.expr(c);
-                    let v = self.expr_want(v, want);
-                    let _ = write!(t, "if {c} {{ {v} }}");
+                    let asked = self.expr(c);
+                    let v = self.knowing(c, |lw| lw.expr_want(v, want));
+                    let _ = write!(t, "if {asked} {{ {v} }}");
+                    present(c, false, &mut self.narrowed);
                 }
                 if let Some(o) = otherwise {
                     let o = self.expr_want(o, want);
                     let _ = write!(t, " else {{ {o} }}");
                 }
+                self.narrowed.truncate(known);
                 t
             }
             ExprKind::Match {

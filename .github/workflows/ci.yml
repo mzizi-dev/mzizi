@@ -74,7 +74,7 @@ jobs:
       - name: mz check every example
         working-directory: compiler
         run: |
-          for f in ../examples/*.mz ../examples/components/*.mz; do
+          for f in ../examples/*.mz ../examples/components/*.mz ../examples/components/*/*.mz; do
             echo "checking $f"
             cargo run --quiet --features driver --bin mz-driver -- check "$f"
           done
@@ -94,7 +94,7 @@ jobs:
       - name: mz contract every example and every primitive
         working-directory: compiler
         run: |
-          for f in ../examples/*.mz ../primitives/*.mz; do
+          for f in ../examples/*.mz ../examples/components/*/*_card.mz ../primitives/*.mz; do
             echo "evaluating $f"
             cargo run --quiet --features driver --bin mz-driver -- contract "$f"
           done
@@ -237,7 +237,7 @@ jobs:
         run: |
           set -euo pipefail
           cargo build --quiet -p mzizi-lang-compiler --features driver --bin mz-driver
-          for program in examples/*.mz examples/components/*.mz; do
+          for program in examples/*.mz examples/components/*.mz examples/components/*/main.mz; do
             grep -q '^program ' "$program" || continue
             expected="${program%.mz}.expected"
             test -f "$expected" || { echo "$program has no $expected"; exit 1; }

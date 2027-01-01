@@ -627,6 +627,7 @@ pub fn type_scope(service: &Service) -> Component {
         name: service.name.clone(),
         name_span: service.name_span,
         docs: Vec::new(),
+        imports: Vec::new(),
         uses: service.uses.clone(),
         enums: service.enums.clone(),
         records: service.records.clone(),

@@ -1,6 +1,6 @@
 # RFC-0017 — Rendering a component: the element tree, typed props, and a test oracle
 
-**Status:** draft for review. Waves 0, 1 and 1b are built (§9); every other wave is design.
+**Status:** draft for review. Waves 0 to 2 and the lowering (§10) are built (§9); every other wave is design.
 **Author:** the machine author (Claude), for the owner, on issue
 [#153](https://github.com/mzizi-dev/mzizi/issues/153) (stream N2 UI core).
 **Scope:** the first six of #153's ten UI language gaps, in the order the first static primitives
@@ -9,9 +9,10 @@ output (U5), a render as a test oracle (U7), and typed props (U9, confirmed in W
 Event handlers, local state, callbacks that return content and the browser attach point (#153 gaps
 4, 5, 6 and 9) are out of scope and have rows in the tracker.
 
-**Nothing here is a claim that a component renders in a browser or on a server, or lowers to Rust.**
-Wave 0 turns a component's `view` into a markup string in a library function and in tests. There is
-no `mz` command for it and no Workers, browser or WebAssembly target. Mzizi stays labelled Phase 0
+**Nothing here is a claim that a component runs in a browser.** Wave 0 turns a component's `view`
+into a markup string in a library function and in tests, and §10 lowers the same view to a Rust
+library that returns that string. There is no Workers, browser or WebAssembly target of Mzizi's own:
+a Rust program compiles the library for where it runs. Mzizi stays labelled Phase 0
 until the owner changes `CHARTER.md`.
 
 ## 0. What is already there
@@ -31,12 +32,19 @@ Decisions, each with the failure it removes:
 
 1. **The view vocabulary stays semantic; one closed table maps it to markup.** `strip`, `notice`,
    `row`, `surface`, `rule`, `field` are `div`; `mark`, `busy` are `span`; `caption` is `label`;
-   `figure`, `picture` (`img`), `button`. A word not in the table is an error, never a guessed
+   `figure`, `picture` (`img`), `button`. The ticket card (#153) added `feed` (`div`), `dot`, `chip`
+   and `version` (`span`), `control` (`button`), `link` (`a`), `heading` (`h2`), `heading_3`,
+   `heading_4`, `paragraph` (`p`), `items` (`ul`), `steps` (`ol`), `item` (`li`), `article`,
+   `section`, `time`, `form`, `group` (`fieldset`), `legend`, `entry` (`input`), `drawing` (`svg`)
+   and `path`. A word not in the table is an error, never a guessed
    `div` (a model that invents an element word gets a refusal, not wrong markup). The table grows
    one word at a time, with a test, as components need it.
 2. **Attribute names.** `slot` and `portal` are `data-slot` and `data-portal`; `source` is `src`;
    `class`, `role`, `id`, `href`, `src`, `alt`, `for`, `type`, `name`, `value`, `placeholder`,
-   `title`, `lang`, `dir`, `tabindex`, `width`, `height`, `target`, `rel` pass through; `aria_x` is
+   `title`, `lang`, `dir`, `tabindex`, `width`, `height`, `target`, `rel` pass through, as do the
+   form, time and drawing names the table in `compiler/src/render.rs` lists (`action`, `method`,
+   `min`, `max`, `step`, `inputmode`, `pattern`, `datetime`, `fill`, `stroke`, `d`, …), with
+   `view_box` as `viewBox` and `for_id` as `for`, because `for` is a keyword; `aria_x` is
    `aria-x`; any other word is `data-<word>` with `_` as `-`. `tap` and `change` are event wires,
    not markup, and are left out (U4). An attribute whose value is an absent `option` is omitted.
 3. **`text` is the element's first child**, escaped; child elements follow it.
@@ -44,9 +52,19 @@ Decisions, each with the failure it removes:
    escape `&`, `<`, `>`, `"` and `'` as decimal references (`&#38;` …), the form the registry's
    `html` module uses. The tree holds unescaped values, so interpolation cannot double-escape, and
    there is no node that serialises unescaped (§5 adds the one explicit exception, later).
-5. **Void elements** (`img`) have no closing tag and no children.
-6. **Refusals.** `for each`, composing another component, and an event prop given a value return
+5. **Void elements** (`img`, `input`) have no closing tag and no children.
+6. **Refusals.** Composing another component and an event prop given a value return
    `RenderError::Unsupported` naming the tracker row. Partial output is worse than none.
+7. **An address is checked.** An `href`, `src`, `action`, `formaction` or `poster` whose value is
+   not written out in the view came from somewhere else, and is left out unless it is relative, or
+   `http`, `https`, `mailto` or `tel`, with a host and no `user@` in a web address and no space or
+   control character anywhere. A `picture`'s `source` may also be `data:image/…`. So `javascript:`
+   never reaches the markup, and the element is still drawn. What the component's author wrote out
+   is theirs and is not checked.
+8. **Some attributes are there or not.** `disabled`, `checked`, `required`, `hidden`, `readonly`,
+   `multiple`, `selected`, `open`, `autofocus`, `novalidate` and `inert` take a `bool` and are
+   written as a bare name when it is true (`MZ0711` for any other type): `disabled="false"` is
+   disabled in a browser.
 
 ## 2. Typed props and defaults (U9)
 
@@ -55,11 +73,15 @@ the declared type before anything renders: a wrong type, an enum variant the enu
 prop, and a missing prop with no default are each a distinct `RenderError`. Defaults are parsed from
 the `prop … = default` text as written. An `option(T)` prop defaults to absent. This confirms #153's
 item 10 for the forms the tracker's C-rows already cover (bool, int, text, enums with columns,
-`option`); records and `list` props are not suppliable to a render yet.
+`option`). Since #153 `float`, records, `list(T)`, `content` and the public types of an imported
+module (RFC-0014 §1) are supplied and checked the same way (`Value::Float`, `Record`, `List`,
+`Content`), and a path may read through several of them (`screen.tiers`, `tier.at.label`).
 
-## 3. Children and slots (U2) — designed, not built
+## 3. Children and slots (U2) — content built, the call site not
 
-A component needs to take content from its caller (`card`, `alert`, the shell components). Proposal:
+A component needs to take content from its caller (`card`, `alert`, the shell components). **Built
+(#153):** the `content` prop below and its placement by name, in the checker, the renderer and the
+lowering. **Not built:** the `.mz` call site, which waits for §8's Q2.
 
 ```mz
 component card
@@ -79,7 +101,7 @@ component card
 `content` is a new prop type: an element tree supplied by the caller. A bare word on its own line in
 a view that names a `content` prop places it; this reuses the existing "a bare word opens a child"
 rule, resolved against the props before the element table, so a prop can never be shadowed by a tag
-or the reverse (a clash is a diagnostic). The unnamed form is a prop called `children`. Because
+or the reverse: the prop's name wins over a tag's. The unnamed form is a prop called `children`. Because
 `slot = "…"` already means the `data-slot` attribute, named slots are `content` props, not a second
 word. A caller supplies content as a node list in the library API; a `.mz` call-site syntax for
 composition is a separate decision (§8, Q2), since `uses button` composition is not rendered today.
@@ -125,8 +147,8 @@ canonical value, so the IR hash of a component moves when a condition does and i
 every component without one. A static contract clause about a conditional attribute is
 unevaluable (there is no single value), and a `render` clause tests it. `separator` is written
 with it and now renders `role="none"` or `role="separator"` and an `aria-orientation` only for a
-semantic vertical rule, as the registry's contract has it; `data-decorative` is gone. Not covered:
-`and` and `or` in a condition, and option narrowing inside the chain.
+semantic vertical rule, as the registry's contract has it; `data-decorative` is gone. Since #153 a
+link that tests an option narrows it in the links that follow: `none when note is none else note`. Not covered: `and` and `or` in a condition.
 
 **Expressions in a view string (U11), built.** A `{…}` in a view attribute string holds a path, or
 `int` arithmetic: integer literals, prop and enum-column paths, unary `-`, `+ - * / %` with the
@@ -177,12 +199,66 @@ element-to-tag table of §1.1 stands. **Q2 is not decided**, so children and slo
 
 ## 9. Waves
 
-| Wave | Adds                                                                                 | Tracker | State                                                       |
-| ---- | ------------------------------------------------------------------------------------ | ------- | ----------------------------------------------------------- |
-| 0    | Element tree, serialiser, escaping, typed props, `when`/`else`, the closed tag table | U1, U9  | built, `compiler/tests/render.rs`                           |
-| 1    | Render-backed contract clauses                                                       | U7      | built, `compiler/tests/contracts.rs`                        |
-| 1c   | Conditional attributes (`value when c else value`)                                   | U10     | built, `primitives/separator.mz`                            |
-| 1b   | Integer arithmetic in a view string                                                  | U11     | built, `compiler/src/viewexpr.rs`, `primitives/progress.mz` |
-| 2    | `content` props, named placement                                                     | U2      | designed; waits for the owner's call-site decision (Q2)     |
-| 3    | `attrs` pass-through with an allow list                                              | U3      | designed                                                    |
-| 4    | `raw` on `style`, from a `css` value                                                 | U5      | designed                                                    |
+| Wave | Adds                                                                                 | Tracker    | State                                                                                 |
+| ---- | ------------------------------------------------------------------------------------ | ---------- | ------------------------------------------------------------------------------------- |
+| 0    | Element tree, serialiser, escaping, typed props, `when`/`else`, the closed tag table | U1, U9     | built, `compiler/tests/render.rs`                                                     |
+| 1    | Render-backed contract clauses                                                       | U7         | built, `compiler/tests/contracts.rs`                                                  |
+| 1c   | Conditional attributes (`value when c else value`)                                   | U10        | built, `primitives/separator.mz`                                                      |
+| 1b   | Integer arithmetic in a view string                                                  | U11        | built, `compiler/src/viewexpr.rs`, `primitives/progress.mz`                           |
+| 2    | `content` props, named placement                                                     | U2         | built, `compiler/tests/component_lowering.rs`; the call site waits for the owner (Q2) |
+| 2b   | `for each`, record, list and float props, flags, checked addresses                   | U1, U8, U9 | built, `compiler/tests/component_lowering.rs`                                         |
+| 2c   | Lowering to a Rust library (§10)                                                     | P3         | built, `compiler/src/run/component.rs`                                                |
+| 3    | `attrs` pass-through with an allow list                                              | U3         | designed                                                                              |
+| 4    | `raw` on `style`, from a `css` value                                                 | U5         | designed                                                                              |
+
+## 10. Lowering a component
+
+`mz build <component.mz> --out <dir> --lib` writes a dependency-free Rust library that draws the
+component. Built for #153, whose ticket card is the first component to need it.
+
+**A component lowers through a module.** `compiler/src/run/component.rs` writes the component as the
+source of a Mzizi `module` (RFC-0014 §1), and that module is checked and lowered as any other is. A
+component therefore has no second checker and no second code generator: narrowing, lending, text and
+traps are the ones a program has. Each line of the module remembers the component's line it came
+from, so a trap and a diagnostic name the component's file and line, never the module's.
+
+The module holds the component's enums and records, and three public names:
+
+```mz
+public record props                      ## a field for each prop that is not an event
+public fn defaults(screen: registration.screen): props
+public fn html(given: props): text
+```
+
+- `defaults` takes the props that have no default, in order, and returns the rest at their defaults,
+  so adding a prop with a default does not break a caller. The caller then sets what it wants:
+
+  ```rust
+  let mut card = registration_card::defaults(&screen);
+  card.title = "Your tickets".to_string();
+  let markup: String = registration_card::html(&card);
+  ```
+
+- `html` returns what §1's renderer returns for the same props, byte for byte: the two share the
+  element, attribute, flag and address tables, and `compiler/tests/component_lowering.rs` draws each
+  of its components both ways.
+- A `content` prop is a `markup` record with one field, `html`. What it holds is placed as it is, so
+  only what a lowered component or the app's own drawing returned belongs in it.
+- A module the component imports is lowered beside it, and its types are the ones the app passes.
+
+**Names.** A prop, a field or a variant may be called what a program's word or built-in is called:
+`prop error: text` is the field `error`, and `list` may be a variant. Where a parameter cannot have a
+prop's name, `defaults` calls it `<name>_given`, and every private name of the module gives way to
+the component's.
+
+**Refused, with the line, and exit 1:** a view that holds another component (§8, Q2); a type or a
+variant named like one of the module's public names (`props`, `markup`, `html`, `defaults`); a
+variant that is a word a program reads first (`and`, `or`, `try`, `let`, …); and a prop called `self`. **Left out without a word, as the renderer
+leaves them out:** event wires (`tap`, `change`) and a component's `fn`s (U4). A component library is
+markup: what answers a tap is still written in the app.
+
+**A checked component can trap** only where a program can: an `int` that overflows or divides by
+zero in a view's arithmetic panics in the caller's process, naming the component's line.
+
+**What this does not claim.** No component runs in a browser by itself, none is installed from the
+registry, and no comparison here is the charter's measurement.

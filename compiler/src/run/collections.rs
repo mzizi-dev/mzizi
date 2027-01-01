@@ -6,7 +6,7 @@
 //! helper in [`COLLECTIONS_RUNTIME`]. Nothing here emits `unwrap`, `expect`, `panic!`, Rust
 //! indexing or `unsafe` (§14.3).
 
-use super::{Lower, fn_ident, ident};
+use super::{Lower, by_value, fn_ident, ident};
 use crate::expr::{BinOp, Expr, ExprKind, Ty};
 
 /// The helpers every lowered program carries, after the runtime, verbatim. Each takes its
@@ -46,6 +46,16 @@ fn mz_slice<T: Clone>(xs: &[T], a: i64, b: i64) -> Option<Vec<T>> {
     xs.get(a..b).map(|s| s.to_vec())
 }
 
+/// The value of an option a `when` above found there (RFC-0013 §8). The checker proves the
+/// `None` arm is never taken, so it is a trap and not a default.
+fn mz_there<T>(x: &Option<T>) -> &T {
+    const AT: MzAt = MzAt { file: "mz", line: 0, col: 0, text: "is not none" };
+    match x {
+        Some(v) => v,
+        None => mz_trap(&AT, "an option was none after it was found there, a bug in mz"),
+    }
+}
+
 /// A list with room for `n` elements, or a trap (§4.3) when that much cannot be held: the
 /// allocation is asked for up front, so a list too long for memory is `MZ0991`, never the
 /// allocator's abort or a capacity-overflow panic.
@@ -73,47 +83,47 @@ fn mz_range(a: i64, b: i64, at: &MzAt) -> Vec<i64> {
 }
 
 /// `xs.map(f)`: as long as `xs`, its elements possibly larger, so reserved up front too.
-fn mz_map<T: Clone, U>(xs: &[T], f: impl Fn(T) -> U, at: &MzAt) -> Vec<U> {
+fn mz_map<T, U>(xs: &[T], f: impl Fn(&T) -> U, at: &MzAt) -> Vec<U> {
     let mut v = mz_vec_with(xs.len(), at);
-    v.extend(xs.iter().cloned().map(f));
+    v.extend(xs.iter().map(f));
     v
 }
 
-fn mz_filter<T: Clone>(xs: &[T], f: impl Fn(T) -> bool) -> Vec<T> {
-    xs.iter().filter(|x| f((*x).clone())).cloned().collect()
+fn mz_filter<T: Clone>(xs: &[T], f: impl Fn(&T) -> bool) -> Vec<T> {
+    xs.iter().filter(|x| f(x)).cloned().collect()
 }
 
-fn mz_count<T: Clone>(xs: &[T], f: impl Fn(T) -> bool) -> i64 {
-    mz_len(xs.iter().filter(|x| f((*x).clone())).count())
+fn mz_count<T>(xs: &[T], f: impl Fn(&T) -> bool) -> i64 {
+    mz_len(xs.iter().filter(|x| f(x)).count())
 }
 
-fn mz_any<T: Clone>(xs: &[T], f: impl Fn(T) -> bool) -> bool {
-    xs.iter().any(|x| f(x.clone()))
+fn mz_any<T>(xs: &[T], f: impl Fn(&T) -> bool) -> bool {
+    xs.iter().any(|x| f(x))
 }
 
-fn mz_all<T: Clone>(xs: &[T], f: impl Fn(T) -> bool) -> bool {
-    xs.iter().all(|x| f(x.clone()))
+fn mz_all<T>(xs: &[T], f: impl Fn(&T) -> bool) -> bool {
+    xs.iter().all(|x| f(x))
 }
 
-fn mz_first<T: Clone>(xs: &[T], f: impl Fn(T) -> bool) -> Option<T> {
-    xs.iter().find(|x| f((*x).clone())).cloned()
+fn mz_first<T: Clone>(xs: &[T], f: impl Fn(&T) -> bool) -> Option<T> {
+    xs.iter().find(|x| f(x)).cloned()
 }
 
-fn mz_fold<T: Clone, A>(xs: &[T], init: A, f: impl Fn(A, T) -> A) -> A {
-    xs.iter().cloned().fold(init, f)
+fn mz_fold<T, A>(xs: &[T], init: A, f: impl Fn(A, &T) -> A) -> A {
+    xs.iter().fold(init, f)
 }
 
 /// A stable sort: elements with equal keys keep their order (RFC-0013 §9.4).
-fn mz_sort_by<T: Clone, K: Ord>(xs: &[T], f: impl Fn(T) -> K) -> Vec<T> {
+fn mz_sort_by<T: Clone, K: Ord>(xs: &[T], f: impl Fn(&T) -> K) -> Vec<T> {
     let mut v = xs.to_vec();
-    v.sort_by_key(|x| f(x.clone()));
+    v.sort_by_key(|x| f(x));
     v
 }
 
-fn mz_group_by<T: Clone, K: Ord>(xs: &[T], f: impl Fn(T) -> K) -> ::std::collections::BTreeMap<K, Vec<T>> {
+fn mz_group_by<T: Clone, K: Ord>(xs: &[T], f: impl Fn(&T) -> K) -> ::std::collections::BTreeMap<K, Vec<T>> {
     let mut m = ::std::collections::BTreeMap::new();
     for x in xs {
-        m.entry(f(x.clone())).or_insert_with(Vec::new).push(x.clone());
+        m.entry(f(x)).or_insert_with(Vec::new).push(x.clone());
     }
     m
 }
@@ -123,15 +133,6 @@ fn mz_sum_int(xs: &[i64], at: &MzAt) -> i64 {
     let mut total = 0i64;
     for x in xs {
         total = mz_add(total, *x, at);
-    }
-    total
-}
-
-/// A `float` sum adds from `0.0`, so an empty list sums to `0.0`, not `iter().sum()`'s `-0.0`.
-fn mz_sum_float(xs: &[f64]) -> f64 {
-    let mut total = 0.0f64;
-    for x in xs {
-        total += *x;
     }
     total
 }
@@ -193,13 +194,25 @@ impl<T: MzText> MzText for Option<T> {
 }
 "#;
 
+/// A list of floats summed.
+pub(super) const FLOAT_SUM_RUNTIME: &str = r#"
+/// A `float` sum adds from `0.0`, so an empty list sums to `0.0`, not `iter().sum()`'s `-0.0`.
+fn mz_sum_float(xs: &[f64]) -> f64 {
+    let mut total = 0.0f64;
+    for x in xs {
+        total += *x;
+    }
+    total
+}
+"#;
+
 impl Lower<'_> {
-    /// A value read in place, by reference: a binding's name with no `.clone()`, or any
+    /// A value read in place, by reference: a binding or its field with no `.clone()`, or any
     /// other expression in parentheses. For a method that only reads (§14.1).
     pub(super) fn place(&mut self, e: &Expr) -> String {
-        match &e.kind {
-            ExprKind::Name(n) if self.types.contains_key(n) => ident(n),
-            _ => format!("({})", self.expr(e)),
+        match self.place_of(e) {
+            Some(place) => place.rust,
+            None => format!("({})", self.expr(e)),
         }
     }
 
@@ -303,24 +316,21 @@ impl Lower<'_> {
         index: &Expr,
         value: &Expr,
     ) -> String {
-        let t = self.types.get(name).copied().unwrap_or(Ty::Error);
-        match t {
+        match self.changed_type(name) {
             Ty::Map(&(k, v)) => {
                 let key = self.expr_want(index, k);
                 let value = self.expr_want(value, v);
-                format!(
-                    "{{ let mz_k = {key}; let mz_v = {value}; {}.insert(mz_k, mz_v); }}",
-                    ident(name)
-                )
+                let change = self.change(name, |it| format!("{it}.insert(mz_k, mz_v);"));
+                format!("{{ let mz_k = {key}; let mz_v = {value}; {change} }}")
             }
             Ty::List(el) => {
                 let i = self.expr(index);
                 let value = self.expr_want(value, *el);
                 let at = self.site(s);
-                format!(
-                    "{{ let mz_i = {i}; let mz_v = {value}; mz_set_index(&mut {}, mz_i, mz_v, {at}); }}",
-                    ident(name)
-                )
+                let change = self.change(name, |it| {
+                    format!("mz_set_index(&mut {it}, mz_i, mz_v, {at});")
+                });
+                format!("{{ let mz_i = {i}; let mz_v = {value}; {change} }}")
             }
             _ => "()".to_string(),
         }
@@ -358,7 +368,12 @@ impl Lower<'_> {
                 };
                 let c = self.place(side);
                 let not = if op == BinOp::IsNot { "!" } else { "" };
-                Some(format!("{not}{c}.is_empty()"))
+                // An option's absence, or a collection's emptiness (RFC-0013 §8, §3.3).
+                let question = match self.ty(side) {
+                    Ty::Option(_) => "is_none",
+                    _ => "is_empty",
+                };
+                Some(format!("{not}{c}.{question}()"))
             }
             _ => None,
         }
@@ -371,13 +386,28 @@ impl Lower<'_> {
             Ty::Option(t) => *t,
             _ => Ty::Error,
         };
-        let x = self.expr(lhs);
+        // An option in a place is looked at there, and only its value copied.
+        let (x, held) = match self.place_of(lhs) {
+            Some(p) if p.lent => (p.rust, true),
+            Some(p) => (format!("&{}", p.rust), true),
+            None => (self.expr(lhs), false),
+        };
         // A default of the option's own type keeps the result an option; any other default
         // is the element's type (`option(option(T)) otherwise option(T)` is the second).
         let (some, d) = if self.ty(rhs) == lt {
-            ("Some(mz_v)", self.expr(rhs))
+            let some = if held {
+                "Some(mz_v.clone())"
+            } else {
+                "Some(mz_v)"
+            };
+            (some, self.expr(rhs))
         } else {
-            ("mz_v", self.expr_want(rhs, inner))
+            let some = match inner {
+                _ if !held => "mz_v",
+                t if t.is_copy() => "*mz_v",
+                _ => "mz_v.clone()",
+            };
+            (some, self.expr_want(rhs, inner))
         };
         format!("match {x} {{ Some(mz_v) => {some}, None => {d} }}")
     }
@@ -440,8 +470,11 @@ impl Lower<'_> {
     ) -> String {
         let el = rt.element().unwrap_or(Ty::Error);
         let r = self.place(recv);
+        // The `fn` each element is given to: a copy of one that fits a register, and the
+        // element where it is otherwise.
+        let element = if by_value(el) { "*mz_x" } else { "mz_x" };
         let f = |k: usize| match args.get(k).map(|a| &a.kind) {
-            Some(ExprKind::Name(n)) => fn_ident(n),
+            Some(ExprKind::Name(n)) => format!("|mz_x| {}({element})", fn_ident(n)),
             _ => "()".to_string(),
         };
         match name {
@@ -465,24 +498,18 @@ impl Lower<'_> {
             }
             "push" => {
                 let v = self.expr_want(&args[0], el);
-                format!(
-                    "{{ let mz_v = {v}; {}.push(mz_v); }}",
-                    self.receiver_name(recv)
-                )
+                let change = self.change_receiver(recv, |it| format!("{it}.push(mz_v);"));
+                format!("{{ let mz_v = {v}; {change} }}")
             }
             "insert" => {
                 let v = self.expr_want(&args[0], el);
-                format!(
-                    "{{ let mz_v = {v}; {}.insert(mz_v); }}",
-                    self.receiver_name(recv)
-                )
+                let change = self.change_receiver(recv, |it| format!("{it}.insert(mz_v);"));
+                format!("{{ let mz_v = {v}; {change} }}")
             }
             "remove" => {
                 let v = self.expr_want(&args[0], el);
-                format!(
-                    "{{ let mz_v = {v}; {}.remove(&mz_v); }}",
-                    self.receiver_name(recv)
-                )
+                let change = self.change_receiver(recv, |it| format!("{it}.remove(&mz_v);"));
+                format!("{{ let mz_v = {v}; {change} }}")
             }
             "fold" => {
                 let acc = self
@@ -490,7 +517,12 @@ impl Lower<'_> {
                     .and_then(|d| d.params.first())
                     .map_or(Ty::Error, |p| p.ty.ty);
                 let init = self.expr_want(&args[0], acc);
-                format!("mz_fold(&{r}, {init}, {})", f(1))
+                let step = match &args[1].kind {
+                    ExprKind::Name(n) => fn_ident(n),
+                    _ => "()".to_string(),
+                };
+                let so_far = if by_value(acc) { "mz_a" } else { "&mz_a" };
+                format!("mz_fold(&{r}, {init}, |mz_a, mz_x| {step}({so_far}, {element}))")
             }
             "map" => {
                 let at = self.site(e);
@@ -504,10 +536,33 @@ impl Lower<'_> {
     }
 
     /// The `var` a mutation changes: its name, never a clone of it.
-    fn receiver_name(&self, recv: &Expr) -> String {
+    fn change_receiver(&self, recv: &Expr, change: impl FnOnce(&str) -> String) -> String {
         match &recv.kind {
-            ExprKind::Name(n) => ident(n),
+            ExprKind::Name(n) => self.change(n, change),
             _ => "()".to_string(),
+        }
+    }
+
+    /// What a change to `name` changes: the value of an option, where the checker found it
+    /// there (RFC-0013 §8).
+    pub(super) fn changed_type(&self, name: &str) -> Ty {
+        match self.types.get(name) {
+            Some(Ty::Option(t)) => **t,
+            Some(t) => *t,
+            None => Ty::Error,
+        }
+    }
+
+    /// `change`, made to the value `name` holds. An option's is reached where it is, so the
+    /// change is the option's too.
+    pub(super) fn change(&self, name: &str, change: impl FnOnce(&str) -> String) -> String {
+        let id = ident(name);
+        match self.types.get(name) {
+            Some(Ty::Option(_)) => format!(
+                "if let Some(mz_it) = {id}.as_mut() {{ {} }}",
+                change("(*mz_it)")
+            ),
+            _ => change(&id),
         }
     }
 }

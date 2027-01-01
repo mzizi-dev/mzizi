@@ -6,7 +6,7 @@
 //! ([RFC-0008](../../design/RFC-0008-types-collections-records.md)), and the agent-facing
 //! NDJSON diagnostic protocol. A `service` lowers to a local Rust + axum package (`mz build`,
 //! RFC-0011 §8), and a `program` in RFC-0013's foundation slice lowers to a dependency-free
-//! Rust package that `mz run` builds and runs ([`run`]); no component lowers yet (RFC-0007
+//! Rust package that `mz run` builds and runs ([`run`]); a component lowers to a library (RFC-0017 §10, RFC-0007
 //! G2.1), and there is no Workers, WebAssembly or Containers target.
 //!
 //! The point of the prototype is to make the design's two central claims testable:
@@ -62,9 +62,28 @@ fn front_end_program(
     src: &str,
     file: &str,
 ) -> (Option<parse::Program>, Vec<diagnostic::Diagnostic>) {
+    front_end_by(src, file, &|component| resolve::resolve(component, file))
+}
+
+/// [`front_end_program`], for a component whose imports have been read.
+pub(crate) fn front_end_with(
+    src: &str,
+    file: &str,
+    imported: &resolve::Imported,
+) -> (Option<parse::Program>, Vec<diagnostic::Diagnostic>) {
+    front_end_by(src, file, &|component| {
+        resolve::resolve_with(component, file, imported)
+    })
+}
+
+fn front_end_by(
+    src: &str,
+    file: &str,
+    resolve_component: &dyn Fn(&ast::Component) -> Vec<diagnostic::Diagnostic>,
+) -> (Option<parse::Program>, Vec<diagnostic::Diagnostic>) {
     let (program, mut diagnostics) = parse::parse_program(src, file);
     let resolved = match &program {
-        Some(parse::Program::Component(component)) => resolve::resolve(component, file),
+        Some(parse::Program::Component(component)) => resolve_component(component),
         Some(parse::Program::Service(s)) => service::check(s, file),
         Some(parse::Program::Program(p)) => program::check(p, file, src),
         None => Vec::new(),

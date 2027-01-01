@@ -57,7 +57,7 @@ pub const PROTOCOL: u32 = 1;
 /// The language's version, as the harness reports it. The crates stay at `0.0.0` and
 /// releases are git tags (CLAUDE.md), so the language names its phase and the RFC-0013 waves
 /// that are built. The definition's SHA-256 is what pins exact content.
-pub const LANGUAGE: &str = "phase-0, RFC-0013 wave 0, wave 1 numbers, control flow, errors, collections and records, wave 2 text";
+pub const LANGUAGE: &str = "phase-0, RFC-0013 wave 0, wave 1 numbers, control flow, errors, collections, records and options, wave 2 text, RFC-0017 components as Rust libraries";
 
 /// What a [`HarnessEntry`] describes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
@@ -301,6 +301,8 @@ const LISTS: &str = "program lists\n\n  fn main\n    var xs: list(int) = []\n   
 const LISTS_OUT: &str = "[0, 1, 4, 9]\n4\n-1\n4 true false\n5\n1\n4\n9\n";
 const MAPS: &str = "program maps\n\n  fn main\n    var stock: map(text, int) = [\"fig\": 3]\n    stock[\"pear\"] = 2\n    stock[\"fig\"] = 4\n    print(stock)\n    print(stock[\"kiwi\"] otherwise 0)\n    let tags: set(text) = [\"b\", \"a\", \"b\"]\n    print(tags)\n    for each k in stock.keys()\n      print(\"{k}: {stock[k] otherwise 0}\")\n    end\n  end fn main\n\nend program maps\n";
 const MAPS_OUT: &str = "[\"fig\": 4, \"pear\": 2]\n0\n[\"a\", \"b\"]\nfig: 4\npear: 2\n";
+const OPTIONS: &str = include_str!("../embedded/examples/options.mz");
+const OPTIONS_OUT: &str = include_str!("../embedded/examples/options.expected");
 const COMPONENT: &str = include_str!("../embedded/primitives/badge.mz");
 const SERVICE: &str = "service t\n  route r\n    get \"/r\"\n    respond 200\n  end\n  contract\n    example get \"/r\" status is 200\n  end\nend service t\n";
 
@@ -351,7 +353,7 @@ pub const FEATURES: &[Feature] = &[
         grammar: &[
             "module <name>\n  import <sibling>\n  public fn <name>(…): <type>\n    …\n  end fn <name>\nend module <name>",
         ],
-        teach: "A module is a library file named <name>.mz. It has no fn main. Its imports are flat sibling files; only top-level declarations marked public are available to other files. Save the two examples as geometry.mz and main.mz together; check a module directly or run its importing program.",
+        teach: "A module is a library file named <name>.mz. It has no fn main. Its imports are flat sibling files; only top-level declarations marked public are available to other files. Save the two examples as geometry.mz and main.mz together; check a module directly, run its importing program, or build it with `mz build --lib` for Rust to call.",
         types: "A module contributes its own declarations and their types, not a value; a module's nominal types keep their defining module identity.",
         codes: &["MZ1001", "MZ1003", "MZ1007"],
         examples: MODULE_EXAMPLES,
@@ -405,7 +407,7 @@ pub const FEATURES: &[Feature] = &[
         grammar: &[
             "component <name>\n  prop …\n  view\n    …\n  end\n  contract\n    …\n  end\nend component <name>",
         ],
-        teach: "A component is a UI unit: props, records and enums, a view, and a contract block that `mz contract` evaluates against the component's own declarations. A component checks, has an outline, IR and hash (`mz outline`, `mz ir`, `mz hash`), and does not lower to Rust. Its static view also evaluates to an element tree and serialises to escaped markup in the compiler's library (`render`, RFC-0017 Wave 0, tracker U1); there is no `mz` command for that and no browser or server target. A `{…}` in a view string holds a path or `int` arithmetic (`+ - * / %`, parentheses, `min`, `max`; RFC-0017 §6). An attribute may be conditional: `role = \"none\" when decorative else \"separator\"`, with `else … when …` links, and absent when no guard holds and there is no plain `else` (RFC-0017 §6, tracker U10); `none` as a value omits it. Its full harness entry, with its grammar and codes, is a later slice; its codes are on the pending list.",
+        teach: "A component is a UI unit: props, records and enums, a view, and a contract block that `mz contract` evaluates against the component's own declarations. A component checks, has an outline, IR and hash (`mz outline`, `mz ir`, `mz hash`), and lowers with `mz build <file.mz> --out <dir> --lib` to a Rust library (RFC-0017 §10): `defaults(…)` takes the props an app must pass and returns the rest at their defaults, and `html(&props)` returns the markup, with every value escaped and an address a browser would run left out. Event wires, and one component inside another, do not lower yet. An `import <module>` line right after the component's first line gives it that module's public records and enums, for props: `prop screen: registration.screen`. A `content` prop is what the caller drew, placed by its name alone on a line. `disabled`, `checked`, `required`, `hidden` and the like take a bool and are there or not. A `{…}` in a view string holds a path or `int` arithmetic (`+ - * / %`, parentheses, `min`, `max`; RFC-0017 §6). An attribute may be conditional: `role = \"none\" when decorative else \"separator\"`, with `else … when …` links, and absent when no guard holds and there is no plain `else` (RFC-0017 §6, tracker U10); `none` as a value omits it. Its full harness entry, with its grammar and codes, is a later slice; its codes are on the pending list.",
         types: "",
         codes: &[],
         examples: &[checked(COMPONENT)],
@@ -526,7 +528,7 @@ pub const FEATURES: &[Feature] = &[
         depth: Depth::Full,
         rfc: "RFC-0013 §3.1, §3.6",
         grammar: &["\"…\"", "\"… {<expr>} …\""],
-        teach: "Text is written in double quotes on one line. `{expr}` interpolates a value's text form, and interpolation is the one way to build text: `+` on text is an error with a fix to interpolation. An interpolation holds one value and no string literal. The escapes are `\\n`, `\\t`, `\\\"`, `\\\\`, `\\{` and `\\}`.",
+        teach: "Text is written in double quotes on one line. `{expr}` interpolates a value's text form, and interpolation is the one way to build text: `+` on text is an error with a fix to interpolation. An interpolation holds one value and no string literal. The escapes are `\\n`, `\\t`, `\\\"`, `\\\\`, `\\{`, `\\}` and `\\u{…}`, a character by its number in hexadecimal: `\\u{a0}` is a space that does not break.",
         types: "A literal is `text`. An interpolated value is an `int`, a `float`, a `bool`, a `text` or an enum's variant; a result is not.",
         codes: &["MZ0102", "MZ0714", "MZ0917", "MZ0912"],
         examples: &[run(TEXT, "hello, Mzizi: 2 {braces} and \"quotes\"\n")],
@@ -819,7 +821,7 @@ pub const FEATURES: &[Feature] = &[
         depth: Depth::Full,
         rfc: "RFC-0013 §3.7, §3.5",
         grammar: &["<list>[<int>]", "<text>[<int>]", "<map>[<key>]"],
-        teach: "`xs[i]` is the element at position `i` of a list, counted from 0, and `m[k]` the value at key `k` of a map, each as an option: `none` when `i` is outside the list or `k` is not a key. `s[i]` on text is the one character at scalar-value position `i`, as an option of text. An option is read with `otherwise`: `xs[i] otherwise 0`. Indexing never traps. There is no `.get`: `xs.get(i)` is an error whose exact fix writes `xs[i]`. A literal negative index, Python's count from the end, is an error whose guess writes `xs[xs.length() - 1]`. A set has no index.",
+        teach: "`xs[i]` is the element at position `i` of a list, counted from 0, and `m[k]` the value at key `k` of a map, each as an option: `none` when `i` is outside the list or `k` is not a key. `s[i]` on text is the one character at scalar-value position `i`, as an option of text. An option is read with `otherwise`: `xs[i] otherwise 0`, or bound to a name and asked first (see `none`). Indexing never traps. There is no `.get`: `xs.get(i)` is an error whose exact fix writes `xs[i]`. A literal negative index, Python's count from the end, is an error whose guess writes `xs[xs.length() - 1]`. A set has no index.",
         types: "list(T)[int] → option(T); text[int] → option(text); map(K, V)[K] → option(V)",
         codes: &["MZ0711", "MZ0710", "MZ0915", "MZ0917"],
         examples: &[
@@ -844,11 +846,19 @@ pub const FEATURES: &[Feature] = &[
         kind: Kind::Operator,
         depth: Depth::Full,
         rfc: "RFC-0013 §3.3, §3.4, §8",
-        grammar: &["<collection> is none", "<collection> is not none"],
-        teach: "A collection's emptiness is `c is none`, and having elements is `c is not none`. `c is []`, `c.length() is 0` and `c.is_empty()` are other languages' spellings, each with the fix to `is none`; `when xs` is truthiness, an error whose guess asks `xs is not none`. `none` as a value, and narrowing an option with `when x is none`, are not built yet: an option is read with `otherwise`.",
-        types: "list, map or set `is none` → bool",
-        codes: &["MZ0962", "MZ0912", "MZ0919", "MZ0712"],
-        examples: &[run(LISTS, LISTS_OUT), run(COLLECTIONS, COLLECTIONS_OUT)],
+        grammar: &[
+            "<option or collection> is none",
+            "<option or collection> is not none",
+            "none",
+        ],
+        teach: "A collection's emptiness is `c is none`, and having elements is `c is not none`. `c is []`, `c.length() is 0` and `c.is_empty()` are other languages' spellings, each with the fix to `is none`; `when xs` is truthiness, an error whose guess asks `xs is not none`. `none` is also the missing value of an `option(T)`, wherever an option is expected: a field, an argument, a `return`, a `let` with its type. `x is none` asks whether it is missing, and from there `x` is read as its value where it is known to be there: inside `when x is not none`, in the `else` of `when x is none`, after a `when x is none` that leaves (`return`, `break`, `continue`), and on the right of `and` and `or`. It holds for a name and for a field of one (`t.left`), until something is assigned that could take it away.",
+        types: "option, list, map or set `is none` → bool; `none` where an option(T) is expected → option(T)",
+        codes: &["MZ0962", "MZ0912", "MZ0961", "MZ0710", "MZ0712"],
+        examples: &[
+            run(OPTIONS, OPTIONS_OUT),
+            run(LISTS, LISTS_OUT),
+            run(COLLECTIONS, COLLECTIONS_OUT),
+        ],
     },
     Feature {
         name: "range",
@@ -917,10 +927,10 @@ pub const COMMANDS: &[Command] = &[
     Command {
         name: "mz build",
         word: "build",
-        usage: "mz build <file.mz> --out <dir>",
+        usage: "mz build <file.mz> --out <dir> [--lib]",
         takes_file: true,
-        teach: "Check, then lower a service to a local Rust + axum package, or a program to a dependency-free Rust package, in `<dir>`. Components do not lower (exit 2). A file with errors is not lowered (exit 1).",
-        rfc: "RFC-0011 §8, RFC-0013 §14",
+        teach: "Check, then lower a service to a local Rust + axum package, or a program to a dependency-free Rust package, in `<dir>`. With `--lib`, lower a module or a component, and what it imports, to a dependency-free Rust library: each module is a `pub mod`, each `public` declaration is `pub`, a parameter of text, a record or a collection is passed by reference, and a trap is a panic. Without a float or `print` the library is `no_std`, for WebAssembly and phones. A component's library has `defaults` and `html` (the `component` entry); one that holds another component is refused, with its line (exit 1). A file with errors is not lowered (exit 1).",
+        rfc: "RFC-0011 §8, RFC-0013 §14, RFC-0014 §6.7",
     },
     Command {
         name: "mz run",
@@ -1158,7 +1168,7 @@ pub const CODES: &[Code] = &[
         "RFC-0008 §4, RFC-0013 §8, §3.7",
         NONE,
         ALL_KINDS,
-        "an option used where its value is meant: in a program, an index (`xs[i]`, `m[k]`) or `first` used as its element, printed, passed, compared or computed with; give it a default with `otherwise`. In a component or service, an option read outside the `else` of `when x is none`",
+        "an option used where its value is meant: in a program, give it a default with `otherwise` or ask `is not none` first; also an assignment that could take the value away where it is read as there. In a component or service, an option read outside the `else` of `when x is none`",
         "program t\n  fn main\n    let xs = [1, 2]\n    print(xs[0] + 1)\n  end fn main\nend program t\n",
     ),
     code(
@@ -1286,7 +1296,7 @@ pub const CODES: &[Code] = &[
         "RFC-0013 §3.2, §3.6, §16",
         ALL_FIXES,
         PROGRAM,
-        "operands of the wrong type: `int` with `float` (exact on an `int` literal), `+` on text (fix to interpolation), unlike types compared, `not` or `-` on the wrong type, `in` on another type than the collection holds, `otherwise` on a non-option, `is none` on a non-collection",
+        "operands of the wrong type: `int` with `float` (exact on an `int` literal), `+` on text (fix to interpolation), unlike types compared, `not` or `-` on the wrong type, `in` on another type than the collection holds, `otherwise` on a non-option, `is none` on what is neither an option nor a collection",
         "program t\n  fn main\n    let a = \"x\"\n    print(a + \"y\")\n  end fn main\nend program t\n",
     ),
     code(
@@ -1326,7 +1336,7 @@ pub const CODES: &[Code] = &[
         "RFC-0013 §16",
         NONE,
         PROGRAM,
-        "a line a function body cannot read: a value expected and something else found, a missing `)`, an unknown escape, a second `else`, a Rust macro, or tokens left over",
+        "a line a function body cannot read: a value expected and something else found, a missing `)`, an unknown escape, a `\\u{…}` that is no character, a second `else`, a Rust macro, or tokens left over",
         "program t\n  fn main\n    print(1) print(2)\n  end fn main\nend program t\n",
     ),
     code(
@@ -1342,8 +1352,8 @@ pub const CODES: &[Code] = &[
         "RFC-0013 §16, §18",
         NONE,
         PROGRAM,
-        "not built yet (RFC-0013), reported once: `option(T)` as a type, `none` as a value, narrowing an option; a method that changes `self`; a record that holds itself; a `use` line; a `test` block; a `contract` block",
-        "program t\n  fn main\n    let x = none\n    print(1)\n  end fn main\nend program t\n",
+        "not built yet (RFC-0013), reported once: a method that changes `self`; a record that holds itself; a `use` line; a `test` block; a `contract` block",
+        "program t\n  fn main\n    print(1)\n  end fn main\n  contract\n    example 1\n  end\nend program t\n",
     ),
     code(
         "MZ0920",
@@ -1688,7 +1698,7 @@ pub const CODES: &[Code] = &[
         "RFC-0014 §1, §10",
         ALL_FIXES,
         &["program", "module"],
-        "program imported or executable main in module",
+        "a program imported, `main` in a module, a module run as a program, or `mz build --lib` on a program",
         "program t\n import executable\n fn main\n end fn main\nend program t\n",
     ),
     code(
@@ -1816,7 +1826,7 @@ fn binop_teach(op: BinOp) -> (&'static str, &'static str) {
             "RFC-0013 §3.3, §9.2",
         ),
         BinOp::Otherwise => (
-            "`x otherwise d` is the value of the option `x` when it is there, and `d` when it is `none`; `d` runs only then. It binds below arithmetic and above comparison, and to the right, so `a otherwise b otherwise 0` is a chain of fallbacks. On a value that is not an option it is an error. It is how this slice reads what indexing, `first` and `slice` return; `??`, `.unwrap_or(d)` and narrowing with `when x is not none` are the \"C4 options\" follow-up's.",
+            "`x otherwise d` is the value of the option `x` when it is there, and `d` when it is `none`; `d` runs only then. It binds below arithmetic and above comparison, and to the right, so `a otherwise b otherwise 0` is a chain of fallbacks. On a value that is not an option it is an error.",
             "RFC-0013 §8.1, §3.5",
         ),
         BinOp::And => (
@@ -1944,11 +1954,15 @@ fn constructor_teach(name: &str) -> Option<ConstructorTeach> {
             run(MAPS, MAPS_OUT),
         ),
         "option" => (
-            &["<list>[<int>]", "<value> otherwise <default>"],
-            "A value that may be absent: what indexing, `first` and `slice` return. It is never used as its value directly (that is `MZ0710`): read it with `otherwise`. Inside a collection it prints as its value or `none`. Writing `option(T)` as a type, `none` as a value and narrowing with `when x is not none` are designed (RFC-0013 §8) and not built yet: the \"C4 options\" follow-up.",
+            &[
+                "option(<type>)",
+                "<list>[<int>]",
+                "<value> otherwise <default>",
+            ],
+            "A value that may be missing: a field, a parameter, a return type, a `var`, an element, and what indexing, `first` and `slice` give. Where one is expected, write the value itself or `none`; there is no wrapper to write. It is never used as its value directly (that is `MZ0710`): read it with `otherwise`, or ask `when x is not none` first, and inside it `x` is the value. Inside a collection it prints as its value or `none`.",
             "`option(T) otherwise T` → T; `option(T) otherwise option(T)` → option(T). Lowers to `Option<T>`.",
-            vec!["MZ0710", "MZ0919", "MZ0912"],
-            run(LISTS, LISTS_OUT),
+            vec!["MZ0710", "MZ0961", "MZ0912"],
+            run(OPTIONS, OPTIONS_OUT),
         ),
         _ => return None,
     })

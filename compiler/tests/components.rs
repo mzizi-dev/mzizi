@@ -89,6 +89,16 @@ fn every_component_runs_and_prints_its_expected_output() {
     }
 }
 
+/// The ticket card's rules, a `module`, run by the program beside them. `tests/library.rs` has
+/// Rust calling the same rules, and `tests/component_lowering.rs` has the card drawn.
+#[test]
+fn the_ticket_cards_rules_run_and_print_their_expected_output() {
+    let main = "registration/main.mz";
+    if let Some(out) = run(main) {
+        assert_eq!(out, expected(main));
+    }
+}
+
 /// RFC 4648 §10's vectors, without padding: `foobar` is `Zm9vYmFy`.
 #[test]
 fn base64url_matches_the_rfc_vectors_and_the_url_safe_alphabet() {

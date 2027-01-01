@@ -298,14 +298,6 @@ fn every_trigger_reports_its_code_with_a_declared_fix_kind() {
 /// agent reads for every form RFC-0013 designs and the compiler does not build.
 const NOT_BUILT: &[(&str, &[&str])] = &[
     (
-        "`option(T)` as a type, `none` as a value, narrowing an option",
-        &[
-            "program t\n  fn main\n    print(1)\n  end fn main\n  fn f(x: option(int)): int\n    return 1\n  end fn f\nend program t\n",
-            "program t\n  fn main\n    let x = none\n    print(1)\n  end fn main\nend program t\n",
-            "program t\n  fn main\n    let xs = [1]\n    let x = xs[0]\n    print(x is none)\n  end fn main\nend program t\n",
-        ],
-    ),
-    (
         "a method that changes `self`",
         &[
             "program t\n  record counter\n    field count: int\n    fn bump changes self\n      self.count = self.count + 1\n    end fn bump\n  end\n  fn main\n    print(1)\n  end fn main\nend program t\n",
@@ -390,7 +382,7 @@ fn every_form_mz0919_names_is_still_not_built() {
     }
     assert_eq!(
         literals - 1 + calls,
-        9,
+        6,
         "the number of places a program reports MZ0919 changed: name each new form in \
          MZ0919's say and in NOT_BUILT, then update this count"
     );

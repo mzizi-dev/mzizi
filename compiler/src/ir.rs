@@ -185,6 +185,10 @@ impl Store {
 pub fn lower(component: &Component, store: &mut Store) -> Hash {
     let mut children = Vec::new();
 
+    for (module, _) in &component.imports {
+        children.push(store.put(Node::leaf("import", Some(module))));
+    }
+
     for cap in &component.uses {
         children.push(store.put(Node::leaf("capability", Some(cap))));
     }

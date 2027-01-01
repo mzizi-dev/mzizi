@@ -93,10 +93,11 @@ pub fn check_records(
     local_count: usize,
     enums: &[EnumDecl],
     fns: &BTreeMap<&str, &FnDecl>,
-    imports: &[String],
+    namespace: &super::BodyNamespace,
     file: &str,
     src: &str,
 ) -> Vec<Diagnostic> {
+    let imports = &namespace.imports;
     let mut diags = Vec::new();
     let mut seen: Vec<&str> = Vec::new();
     for r in &records[..local_count] {
@@ -137,7 +138,9 @@ pub fn check_records(
         seen.push(&r.name);
         let mut field_names: Vec<&str> = Vec::new();
         for f in &r.fields {
-            if let Some(why) = reserved_name(&f.name) {
+            if let Some(why) = reserved_name(&f.name)
+                && (!namespace.component || f.name == "self")
+            {
                 diags.push(Diagnostic::error(
                     "MZ0921",
                     file,
@@ -397,7 +400,9 @@ impl FnCheck<'_> {
         for f in fields {
             let want = d.field(&f.name).map_or(Ty::Error, |rf| rf.ty.ty);
             let t = self.expr_want(&f.value, want);
-            let t = if self.unhandled(&f.value, t, || "a record stores it unexamined".into()) {
+            let t = if t != want
+                && self.unhandled(&f.value, t, || "a record stores it unexamined".into())
+            {
                 Ty::Error
             } else {
                 t
@@ -580,7 +585,9 @@ impl FnCheck<'_> {
                 d.field(&f.name).map_or(Ty::Error, |rf| rf.ty.ty)
             };
             let t = self.expr_want(&f.value, want);
-            let t = if self.unhandled(&f.value, t, || "a `with` stores it unexamined".into()) {
+            let t = if t != want
+                && self.unhandled(&f.value, t, || "a `with` stores it unexamined".into())
+            {
                 Ty::Error
             } else {
                 t
@@ -786,14 +793,12 @@ impl FnCheck<'_> {
             self.expr(value);
             return;
         };
-        let t = self.bindings[i].ty;
-        self.mutated(
-            &Expr {
-                kind: ExprKind::Name(name.to_string()),
-                span: name_span,
-            },
-            "a field assignment",
-        );
+        let recv = Expr {
+            kind: ExprKind::Name(name.to_string()),
+            span: name_span,
+        };
+        let t = self.narrowed_type(&recv, self.bindings[i].ty);
+        self.mutated(&recv, "a field assignment");
         let Ty::Record(r) = t else {
             self.expr(value);
             if t != Ty::Error && !t.has_error() {
@@ -820,8 +825,8 @@ impl FnCheck<'_> {
             return;
         };
         let want = rf.ty.ty;
-        let vt = self.expr_want(value, want);
-        if self.unhandled(value, vt, || "an assignment stores it unexamined".into()) {
+        let vt = self.assigned(&format!("{name}.{field}"), name_span, value, want);
+        if vt != want && self.unhandled(value, vt, || "an assignment stores it unexamined".into()) {
             return;
         }
         if !want.has_error() && !vt.has_error() && vt != want {

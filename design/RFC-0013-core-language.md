@@ -221,17 +221,17 @@ serialisable and describable across a UniFFI-shaped boundary, the property RFC-0
 
 ### 3.1 Literals
 
-| Kind      | Written                               | Notes                                                                      |
-| --------- | ------------------------------------- | -------------------------------------------------------------------------- |
-| `int`     | `0`, `42`                             | decimal digits only; `-` is the unary operator (§3.4)                      |
-| `float`   | `1.5`, `0.25`, `3.0`                  | a digit on both sides of the point; `1.` and `.5` are `MZ0914` (`exact`)   |
-| `bool`    | `true`, `false`                       | unchanged                                                                  |
-| `text`    | `"…"`                                 | escapes `\n`, `\t`, `\"`, `\\`, `\{`, `\}`; `{expr}` interpolates (§3.6)   |
-| absence   | `none`                                | unchanged (RFC-0008 §1.1)                                                  |
-| list, set | `[1, 2, 3]`, `[]`                     | a set literal is a bracket literal where a `set` is expected (§9.1)        |
-| map       | `["a": 1, "b": 2]`, `[]`              | Swift's spelling; `{"a": 1}` is not a form, because braces delimit nothing |
-| record    | `point(x = 1.0, y = 2.0)`             | every field, by name (§11.1)                                               |
-| variant   | `offline`, `connection_state.offline` | resolved as RFC-0008 §5 resolves a bare word                               |
+| Kind      | Written                               | Notes                                                                                |
+| --------- | ------------------------------------- | ------------------------------------------------------------------------------------ |
+| `int`     | `0`, `42`                             | decimal digits only; `-` is the unary operator (§3.4)                                |
+| `float`   | `1.5`, `0.25`, `3.0`                  | a digit on both sides of the point; `1.` and `.5` are `MZ0914` (`exact`)             |
+| `bool`    | `true`, `false`                       | unchanged                                                                            |
+| `text`    | `"…"`                                 | escapes `\n`, `\t`, `\"`, `\\`, `\{`, `\}`, `\u{20AC}`; `{expr}` interpolates (§3.6) |
+| absence   | `none`                                | unchanged (RFC-0008 §1.1)                                                            |
+| list, set | `[1, 2, 3]`, `[]`                     | a set literal is a bracket literal where a `set` is expected (§9.1)                  |
+| map       | `["a": 1, "b": 2]`, `[]`              | Swift's spelling; `{"a": 1}` is not a form, because braces delimit nothing           |
+| record    | `point(x = 1.0, y = 2.0)`             | every field, by name (§11.1)                                                         |
+| variant   | `offline`, `connection_state.offline` | resolved as RFC-0008 §5 resolves a bare word                                         |
 
 Today's lexer has no escapes, and nothing in `primitives/` or `examples/` contains a backslash,
 so adding them changes no existing file. Hexadecimal, octal, binary, exponent and `_`-grouped
@@ -1585,8 +1585,11 @@ how the two are kept in agreement.
 
 ### 14.1 Value semantics, and no ownership in the source — _CL-4, CL-5, P10_
 
-Every Mzizi value is lowered to an **owned** Rust value. No Mzizi construct lowers to a Rust
-reference in a signature, and no lifetime is ever emitted. The rules:
+Every Mzizi value is lowered to an **owned** Rust value, and no lifetime is ever emitted. **One
+change since (#153):** a parameter of text, a record, a collection or an option lowers to a Rust
+reference, because a function that only reads its parameter had every argument copied for it. Where a
+function keeps the value, the lowering copies it there. The source is the same either way: a
+parameter is still a value, nothing in a program can tell, and no diagnostic says so. The rules:
 
 - Each Mzizi type `T` lowers to one owned Rust type, which derives `Clone`, `PartialEq` and
   `Debug`, and `Ord` where `T` is a key type (§2). `int`, `float`, `bool` and enums are `Copy`.
@@ -2638,6 +2641,20 @@ Nothing here is measured.
 - **Not built:** `changes self` (`MZ0919`); a record that holds itself (`MZ0919`); payload enums (§11.5), so
   `MZ0973` is not emitted; `to_json` (§11.1); generics and interfaces (row P12, §11.3); `option` fields built with
   `none` (the C4 options follow-up).
+
+**Options as a type, and what the components needed (§8, §3.1, §14.1)** (Refs #153; tracker rows K3
+and P10). Built and tested in `compiler/tests/program_options.rs`.
+
+- **§8 as written:** `option(T)` wherever a type goes, `none` as a value, a `T` where an `option(T)`
+  is expected, `when x is not none`, the `else` of `when x is none`, and the guard. A name or a path
+  of record fields narrows; an index does not, because two reads of `xs[i]` may differ. An
+  assignment to a narrowed `var` ends what was known. `compiler/src/program/options.rs` is read by
+  the checker and by the lowering, so what checks as a `T` is what is read as one, and the lowering
+  never unwraps.
+- **`\u{…}`** in a text literal is the character with that hexadecimal number. One that is not a
+  character is an error.
+- **Lent parameters** (§14.1).
+- **An enum column's text may hold an escaped brace.** It was refused as an interpolation.
 
 ## 19. What this RFC does not claim
 

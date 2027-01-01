@@ -903,6 +903,21 @@ fn lex_with(src: &str, file: &str, program: bool, comments: bool) -> (Vec<Token>
                 while j < bytes.len() && bytes[j].is_ascii_digit() {
                     j += 1;
                 }
+                // A `float`: digits, one point, digits.
+                if bytes.get(j) == Some(&'.') && bytes.get(j + 1).is_some_and(char::is_ascii_digit)
+                {
+                    let mut k = j + 1;
+                    while k < bytes.len() && bytes[k].is_ascii_digit() {
+                        k += 1;
+                    }
+                    let text: String = bytes[i..k].iter().collect();
+                    tokens.push(Token {
+                        kind: Tok::Float(text.parse().unwrap_or_default()),
+                        span: Span::single(line_no, col, (k - i) as u32),
+                    });
+                    i = k;
+                    continue;
+                }
                 let text: String = bytes[i..j].iter().collect();
                 let len = (j - i) as u32;
                 // A literal too large for i64 is reported, not silently wrapped.

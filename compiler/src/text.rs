@@ -10,15 +10,21 @@
 
 use crate::expr::Ty;
 
+mod float_ops;
 mod ops;
 
+pub use float_ops::mz_text_parse_float;
 pub use ops::{
-    mz_text_chars, mz_text_find, mz_text_index, mz_text_length, mz_text_parse_float,
-    mz_text_parse_int, mz_text_repeat, mz_text_slice, mz_text_split,
+    mz_text_chars, mz_text_each, mz_text_find, mz_text_index, mz_text_length, mz_text_parse_int,
+    mz_text_repeat, mz_text_replace, mz_text_seek, mz_text_slice, mz_text_split,
 };
 
 /// The source of `ops.rs`, for the lowering to emit whole (RFC-0013 §14.2).
 pub const OPS_RUNTIME: &str = include_str!("text/ops.rs");
+
+/// The one text method that gives a float, apart because a library with no float leaves it
+/// out (RFC-0014 §6.7).
+pub const FLOAT_OPS_RUNTIME: &str = include_str!("text/float_ops.rs");
 
 /// Every text method a program can call (RFC-0013 §10), in alphabetical order.
 pub const METHODS: &[&str] = &[
@@ -170,9 +176,42 @@ mod tests {
     }
 
     #[test]
+    fn replace_and_seek_agree_with_str_on_every_input_tried() {
+        let texts = [
+            "",
+            "a",
+            "aa",
+            "aaa",
+            "aab aab",
+            "héllo",
+            "日本語日本",
+            "a🙂b🙂",
+            "abab",
+        ];
+        let found = [
+            "", "a", "aa", "ab", "é", "本", "🙂", "b🙂", "zz", "aab aab!",
+        ];
+        for s in texts {
+            for t in found {
+                assert_eq!(mz_text_seek(s, t), s.find(t), "{s:?} in {t:?}");
+                for with in ["", "x", t, "é🙂"] {
+                    assert_eq!(
+                        mz_text_replace(s, t, with),
+                        s.replace(t, with),
+                        "{s:?}, {t:?}, {with:?}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
     fn chars_is_one_text_per_scalar_value() {
         assert_eq!(mz_text_chars("hé🙂"), ["h", "é", "🙂"]);
         assert!(mz_text_chars("").is_empty());
+        for s in ["", "hé🙂", "日本語"] {
+            assert!(mz_text_each(s).eq(mz_text_chars(s).iter()));
+        }
     }
 
     #[test]

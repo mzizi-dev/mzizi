@@ -571,9 +571,9 @@ fn the_lowering_of_text_methods() {
     ));
     for want in [
         "mz_print(&mz_text_length(s.as_str()));",
-        "mz_print(&s.as_str().contains(\"é\"));",
+        "mz_print(&mz_text_seek(s.as_str(), \"é\").is_some());",
         "mz_print(&(s.as_str().trim().to_string()).as_str().to_uppercase());",
-        "mz_print(&s.as_str().replace(\"l\", \"L\"));",
+        "mz_print(&mz_text_replace(s.as_str(), \"l\", \"L\"));",
         "mz_print(&mz_repeat(s.as_str(), 2i64, &MZ_AT_1));",
         "pub fn mz_text_length(s: &str) -> i64 {",
         "pub fn mz_text_repeat(s: &str, n: i64) -> Result<String, &'static str> {",

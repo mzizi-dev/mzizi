@@ -869,6 +869,10 @@ pub fn canonical_text(parts: &[TextPart]) -> String {
                         '}' => out.push_str("\\}"),
                         '\n' => out.push_str("\\n"),
                         '\t' => out.push_str("\\t"),
+                        // One a reader cannot see, or tell from a space, by its number.
+                        c if c != ' ' && (c.is_whitespace() || c.is_control()) => {
+                            out.push_str(&format!("\\u{{{:x}}}", c as u32));
+                        }
                         c => out.push(c),
                     }
                 }

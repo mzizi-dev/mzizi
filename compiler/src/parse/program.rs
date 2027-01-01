@@ -3107,6 +3107,35 @@ impl P {
             let c = chars[k];
             let here = Span::single(line, col0 + k as u32, 1);
             match c {
+                // `\u{a0}`: a character by its number, for one a reader of the source could
+                // not see or tell from another (RFC-0013 §3.1).
+                '\\' if chars.get(k + 1) == Some(&'u') => {
+                    let end = (chars.get(k + 2) == Some(&'{'))
+                        .then(|| chars[k + 3..].iter().position(|c| *c == '}'))
+                        .flatten()
+                        .map(|o| k + 3 + o);
+                    let hex: String =
+                        end.map_or_else(String::new, |e| chars[k + 3..e].iter().collect());
+                    let decoded = (hex.len() <= 6 && hex.chars().all(|c| c.is_ascii_hexdigit()))
+                        .then(|| u32::from_str_radix(&hex, 16).ok())
+                        .flatten()
+                        .and_then(char::from_u32);
+                    let next = end.map_or(k + 2, |e| e + 1);
+                    match decoded {
+                        Some(d) => lit.push(d),
+                        None => {
+                            let shown: String = chars[k..next].iter().collect();
+                            self.err(
+                                "MZ0917",
+                                Span::single(line, col0 + k as u32, (next - k) as u32),
+                                format!(
+                                    "`{shown}` names no character — a character by its number is `\\u{{a0}}`, one to six hexadecimal digits in braces"
+                                ),
+                            );
+                        }
+                    }
+                    k = next;
+                }
                 '\\' => {
                     let decoded = match chars.get(k + 1) {
                         Some('n') => Some('\n'),
@@ -3125,7 +3154,7 @@ impl P {
                                 "MZ0917",
                                 Span::single(line, col0 + k as u32, shown.chars().count() as u32),
                                 format!(
-                                    "`{shown}` is not an escape — the escapes are `\\n`, `\\t`, `\\\"`, `\\\\`, `\\{{` and `\\}}`"
+                                    "`{shown}` is not an escape — the escapes are `\\n`, `\\t`, `\\\"`, `\\\\`, `\\{{`, `\\}}` and `\\u{{a0}}`"
                                 ),
                             );
                         }

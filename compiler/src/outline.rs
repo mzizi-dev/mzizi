@@ -24,6 +24,10 @@ pub fn outline(component: &Component) -> String {
     out.push_str(&component.name);
     out.push('\n');
 
+    for (module, _) in &component.imports {
+        out.push_str(&format!("  import {module}\n"));
+    }
+
     for cap in &component.uses {
         out.push_str("  use ");
         out.push_str(cap);

@@ -1,0 +1,866 @@
+//! A component lowered to a Rust library (RFC-0017 §10) draws what the renderer draws.
+//!
+//! Each component here is drawn twice with the same props, by `render::render` in the
+//! compiler and by the crate `mz build <component.mz> --out <dir> --lib` wrote, and the two
+//! are compared byte for byte. The ticket card's own test holds it to the registry's Rust
+//! card, whose markup is written out in `examples/components/registration/registration_card.expected`.
+
+use std::collections::BTreeMap;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+
+use mzizi_lang_compiler::ast::Component;
+use mzizi_lang_compiler::check_with_ast;
+use mzizi_lang_compiler::render::{Node, Value, render, to_html};
+use mzizi_lang_compiler::resolve::{Imported, Tables, Ty, tables};
+
+fn root() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("the repo")
+        .to_path_buf()
+}
+
+fn temp(name: &str) -> PathBuf {
+    let dir = std::env::temp_dir().join(format!("mz-component-{}-{name}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).expect("temp dir");
+    dir
+}
+
+fn mz(args: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_mz-driver"))
+        .args(args)
+        .output()
+        .expect("mz runs")
+}
+
+fn said(out: &Output) -> String {
+    format!(
+        "{}{}",
+        String::from_utf8_lossy(&out.stdout),
+        String::from_utf8_lossy(&out.stderr)
+    )
+}
+
+fn build(file: &Path, out: &Path) -> Output {
+    let (file, out) = (file.to_str().expect("utf-8"), out.to_str().expect("utf-8"));
+    mz(&["build", file, "--out", out, "--lib"])
+}
+
+fn write(dir: &Path, name: &str, source: &str) -> PathBuf {
+    let file = dir.join(name);
+    std::fs::write(&file, source).expect("write");
+    file
+}
+
+fn text(s: &str) -> Value {
+    Value::Text(s.to_string())
+}
+
+fn var(s: &str) -> Value {
+    Value::Variant(s.to_string())
+}
+
+/// Every form a view has: each condition, each kind of value, an enum's column that names
+/// another enum, arithmetic, a list in a list, an address, a flag, and the caller's content.
+const EVERYTHING: &str = r#"## Every form a view has.
+component everything
+  enum tone
+    calm  class "bg-muted [&_svg]:size-4"  loud false
+    loud  class "bg-primary"               loud true
+  end
+  enum kind
+    a  number 1  tone calm  say "A & B"
+    b  number 2  tone loud  say "{b} \"
+  end
+  record line_data
+    field name: text
+    field kind: kind
+    field note: option(text)
+    field tags: list(text)
+    field score: float
+  end
+  prop lines: list(line_data)
+  prop heading: text = "He's <here>"
+  prop link: option(text)
+  prop image: option(text)
+  prop mood: tone = loud
+  prop open: bool = true
+  prop count: int = 7
+  prop ratio: float = 0.05
+  prop body: content
+  prop on_pick: event(text)
+  view
+    section
+      slot = "every{mood}"
+      class = "x {mood.class}"
+      mood = mood
+      loud = mood.loud
+      fixed = tone.calm.class
+      kind = b
+      role = "a" when mood is calm else "b" when open else "c"
+      aria_label = none when link is none else "to {link}"
+      offset = "{count * 2 - min(count, 4) % 3} of {max(count, 0)} at {ratio}"
+      hidden = false when open else true
+      inert = open
+      on_click = "pick"
+      tap = on_pick
+      heading
+        text = heading
+      end
+      when link is none
+        nothing
+      else
+        link
+          href = link
+          text = "Go" when open else link
+        end
+        link
+          href = "/to/{link}?n={count}"
+        end
+        link
+          href = "/fixed"
+        end
+      end
+      when image is none
+        nothing
+      else
+        picture
+          source = image
+          alt = ""
+        end
+      end
+      when lines is none
+        paragraph
+          text = "None"
+        end
+      else
+        items
+          for each line in lines
+            key = line.name
+            item
+              id = "line-{line.kind.number}"
+              class = line.kind.tone.class
+              text = "{line.name}: {line.kind.say} {line.score}"
+              when line.kind is a
+                mark
+                  text = line.kind
+                end
+              end
+              when line.note is none
+                nothing
+              else
+                mark
+                  text = line.note
+                end
+              end
+              for each tag in line.tags
+                key = tag
+                mark
+                  text = tag
+                end
+              end
+            end
+          end
+        end
+      end
+      when body is none
+        nothing
+      else
+        row
+          body
+        end
+      end
+      entry
+        type = "text"
+        required = true
+        readonly = false
+        value = heading
+      end
+    end
+  end
+  contract
+    slot is "every{mood}"
+    render of role is "b"
+    render with mood = calm of role is "a"
+    render with open = false contains "hidden"
+  end
+end component everything
+"#;
+
+/// Props, variants and bindings called what a program's words, its built-ins and the lowered
+/// module's own names are called.
+const NAMES: &str = r#"## Names that mean something elsewhere.
+component names
+  enum small
+    out    class "a"
+    list   class "b"
+    value  class "c"
+    plain  class "d"
+  end
+  enum rest
+    safe
+    text
+    given
+  end
+  prop error: text
+  prop text: text
+  prop plain: text
+  prop try: option(text)
+  prop map: small = list
+  prop given: rest = text
+  view
+    link
+      href = text
+      class = map.class
+      data_rest = given
+      title = none when try is none else try
+      mark
+        text = plain
+      end
+      when given is text
+        mark
+          text = error
+        end
+      end
+    end
+  end
+end component names
+"#;
+
+/// A value as the Rust that makes it.
+fn rust(krate: &str, types: &Tables, ty: &Ty, v: &Value) -> String {
+    let named = |name: &str| {
+        name.split('_')
+            .map(|w| w[..1].to_uppercase() + &w[1..])
+            .collect::<String>()
+    };
+    match (ty, v) {
+        (Ty::Option(_), Value::None) => "None".to_string(),
+        (Ty::Option(t), v) => format!("Some({})", rust(krate, types, t, v)),
+        (Ty::List(t), Value::List(items)) => format!(
+            "vec![{}]",
+            items
+                .iter()
+                .map(|i| rust(krate, types, t, i))
+                .collect::<Vec<_>>()
+                .join(", ")
+        ),
+        (Ty::Record(name), Value::Record(fields)) => {
+            let declared = &types.records[name];
+            let fields: Vec<String> = fields
+                .iter()
+                .map(|(f, v)| {
+                    let (_, ty) = declared.iter().find(|(n, _)| n == f).expect("a field");
+                    format!("{f}: {}", rust(krate, types, ty, v))
+                })
+                .collect();
+            format!("{krate}::{} {{ {} }}", named(name), fields.join(", "))
+        }
+        (Ty::Enum(name), Value::Variant(v)) => format!("{krate}::{}::{}", named(name), named(v)),
+        (Ty::Content, Value::Content(nodes)) => {
+            format!("{krate}::Markup {{ html: {:?}.into() }}", to_html(nodes))
+        }
+        (_, Value::Text(t)) => format!("{t:?}.to_string()"),
+        (_, Value::Bool(b)) => b.to_string(),
+        (_, Value::Int(i)) => format!("{i}i64"),
+        (_, Value::Float(x)) => format!("{x:?}f64"),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// The props an app must pass, as the arguments of `defaults`.
+fn required(c: &Component, types: &Tables) -> Vec<(String, Ty)> {
+    c.props
+        .iter()
+        .filter(|p| p.default.is_none())
+        .map(|p| (p.name.clone(), types.props[&p.name].clone()))
+        .filter(|(_, ty)| !matches!(ty, Ty::Option(_) | Ty::List(_) | Ty::Content | Ty::Event(_)))
+        .collect()
+}
+
+type Props = Vec<(&'static str, Value)>;
+
+fn line(name: &str, kind: &str, note: Value, tags: &[&str], score: f64) -> Value {
+    Value::Record(vec![
+        ("name".into(), text(name)),
+        ("kind".into(), var(kind)),
+        ("note".into(), note),
+        (
+            "tags".into(),
+            Value::List(tags.iter().map(|t| text(t)).collect()),
+        ),
+        ("score".into(), Value::Float(score)),
+    ])
+}
+
+fn cases() -> Vec<(&'static str, Vec<Props>)> {
+    let hostile = "\"><script>alert('x')</script>&";
+    let drawn = Node::Element {
+        tag: "span",
+        attrs: vec![("title".into(), "a\"b".into())],
+        children: vec![Node::Text("<drawn>".into())],
+    };
+    let mut everything: Vec<Props> = vec![
+        vec![],
+        vec![
+            ("mood", var("calm")),
+            ("open", Value::Bool(false)),
+            ("count", Value::Int(-3)),
+        ],
+        vec![
+            ("heading", text(hostile)),
+            ("ratio", Value::Float(1e21)),
+            ("body", Value::Content(vec![drawn.clone(), drawn])),
+            (
+                "lines",
+                Value::List(vec![
+                    line(hostile, "a", text("n"), &["x", hostile], 1.0),
+                    line("", "b", Value::None, &[], -0.25),
+                ]),
+            ),
+        ],
+    ];
+    for address in [
+        "/a",
+        "a/b?c=d&e",
+        "#top",
+        "?q",
+        "",
+        "https://mzizi.dev/a@b",
+        "HTTPS://x",
+        "mailto:a@b.c",
+        "tel:+263",
+        "//host/x",
+        "javascript:alert(1)",
+        "JaVaScript:x",
+        " javascript:x",
+        "java\tscript:x",
+        "https:x",
+        "https://",
+        "https://u@h",
+        "//u@h",
+        "///h",
+        "\\\\u@h",
+        "/\\h",
+        "data:image/png;base64,x",
+        "data:text/html,x",
+        "vbscript:x",
+        "ünï",
+        "a:b",
+        "/a:b",
+        "http://h\u{7f}",
+    ] {
+        everything.push(vec![("link", text(address)), ("image", text(address))]);
+    }
+    let named = |name: &str, nodes: &[&str], added: &[&str]| {
+        let list = |xs: &[&str]| Value::List(xs.iter().map(|x| text(x)).collect());
+        Value::Record(vec![
+            ("version".into(), text(name)),
+            ("title".into(), text("T & t")),
+            ("description".into(), text("D")),
+            ("date".into(), text("2027-01-01")),
+            (
+                "nodes_affected".into(),
+                Value::List(nodes.iter().map(|n| var(n)).collect()),
+            ),
+            ("components_added".into(), list(added)),
+            ("components_modified".into(), list(&["m"])),
+            ("components_deprecated".into(), list(&[])),
+        ])
+    };
+    vec![
+        ("everything", everything),
+        (
+            "examples/changelog_renderer.mz",
+            vec![
+                vec![],
+                vec![(
+                    "entries",
+                    Value::List(vec![
+                        named("1.0", &["n1", "n8", "n12"], &["a", "<b>"]),
+                        named("2.0", &[], &[]),
+                    ]),
+                )],
+            ],
+        ),
+        (
+            "examples/connectivity_bar.mz",
+            vec![
+                vec![("state", var("offline"))],
+                vec![("state", var("online")), ("visible", Value::Bool(false))],
+            ],
+        ),
+        (
+            "primitives/alert.mz",
+            vec![
+                vec![("title", text("t")), ("message", text(hostile))],
+                vec![
+                    ("title", text("t")),
+                    ("message", text("m")),
+                    ("variant", var("destructive")),
+                ],
+            ],
+        ),
+        (
+            "primitives/avatar.mz",
+            vec![
+                vec![("initials", text("NK")), ("alt", text("N"))],
+                vec![
+                    ("initials", text("NK")),
+                    ("alt", text("N")),
+                    ("image", text("/n.png")),
+                ],
+            ],
+        ),
+        ("primitives/badge.mz", vec![vec![("label", text("New"))]]),
+        (
+            "primitives/button.mz",
+            vec![
+                vec![("label", text("Go"))],
+                vec![
+                    ("label", text("Go")),
+                    ("disabled", Value::Bool(true)),
+                    ("size", var("icon_sm")),
+                ],
+            ],
+        ),
+        (
+            "primitives/card.mz",
+            vec![vec![("heading", text("h")), ("body", text("b"))]],
+        ),
+        (
+            "primitives/input.mz",
+            vec![vec![("value", text("v")), ("placeholder", text("p"))]],
+        ),
+        ("primitives/label.mz", vec![vec![("text", text("Name"))]]),
+        (
+            "primitives/progress.mz",
+            vec![
+                vec![],
+                vec![("value", Value::Int(40))],
+                vec![("value", Value::Int(150))],
+            ],
+        ),
+        (
+            "primitives/separator.mz",
+            vec![
+                vec![],
+                vec![
+                    ("axis", var("vertical")),
+                    ("decorative", Value::Bool(false)),
+                ],
+                vec![("decorative", Value::Bool(false))],
+            ],
+        ),
+        ("primitives/skeleton.mz", vec![vec![]]),
+        (
+            "names",
+            vec![
+                vec![
+                    ("error", text(hostile)),
+                    ("text", text("/a")),
+                    ("plain", text("p")),
+                ],
+                vec![
+                    ("error", text("e")),
+                    ("text", text("javascript:x")),
+                    ("plain", text(hostile)),
+                    ("try", text(hostile)),
+                    ("map", var("plain")),
+                    ("given", var("safe")),
+                ],
+            ],
+        ),
+        (
+            "primitives/spinner.mz",
+            vec![vec![("announce", text(hostile))]],
+        ),
+    ]
+}
+
+/// Build and run a program beside the crates it uses, or `None` without `cargo`.
+fn app(dir: &Path, deps: &str, main: &str) -> Option<Output> {
+    if Command::new("cargo").arg("--version").output().is_err() {
+        eprintln!("SKIPPED: `cargo` is not on the path");
+        return None;
+    }
+    let app = dir.join("app");
+    std::fs::create_dir_all(app.join("src")).expect("app");
+    let manifest = format!(
+        "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\n{deps}"
+    );
+    write(&app, "Cargo.toml", &manifest);
+    write(
+        &app,
+        "src/main.rs",
+        &format!("#![allow(unused_mut)]\n{main}"),
+    );
+    let run = Command::new("cargo")
+        .args(["run", "--quiet", "--offline"])
+        .current_dir(&app)
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .expect("cargo runs");
+    assert!(run.status.success(), "{}", said(&run));
+    Some(run)
+}
+
+#[test]
+fn a_lowered_component_draws_what_the_renderer_draws() {
+    let dir = temp("same");
+    let inline = [("everything", EVERYTHING), ("names", NAMES)];
+    for (name, source) in inline {
+        write(&dir, &format!("{name}.mz"), source);
+    }
+    let (mut deps, mut main) = (String::new(), String::from("fn main() {\n"));
+    let mut expected: Vec<(String, String)> = Vec::new();
+    for (file, draws) in cases() {
+        let path = if inline.iter().any(|(name, _)| *name == file) {
+            dir.join(format!("{file}.mz"))
+        } else {
+            root().join(file)
+        };
+        let source = std::fs::read_to_string(&path).expect("a component");
+        let (component, report) = check_with_ast(&source, file);
+        assert_eq!(report.error_count(), 0, "{file}: {:#?}", report.diagnostics);
+        let c = component.expect("a component");
+        let types = tables(&c, &Imported::default());
+        let out = build(&path, &dir.join(&c.name));
+        assert!(out.status.success(), "{file}: {}", said(&out));
+        let package = format!("mz-{}", c.name.replace('_', "-"));
+        let _ = writeln!(deps, "{package} = {{ path = \"../{}\" }}", c.name);
+        let krate = format!("mz_{0}::{0}", c.name);
+        for props in draws {
+            let given: BTreeMap<&str, &Value> = props.iter().map(|(n, v)| (*n, v)).collect();
+            let arg = |(name, ty): (String, Ty)| {
+                let value = rust(&krate, &types, &ty, given[name.as_str()]);
+                match ty {
+                    Ty::Bool | Ty::Int | Ty::Float | Ty::Enum(_) => value,
+                    _ => format!("&{value}"),
+                }
+            };
+            let args: Vec<String> = required(&c, &types).into_iter().map(arg).collect();
+            let _ = writeln!(
+                main,
+                "    let mut p = {krate}::defaults({});",
+                args.join(", ")
+            );
+            for (name, value) in &props {
+                let value = rust(&krate, &types, &types.props[*name], value);
+                let field = if *name == "try" { "r#try" } else { name };
+                let _ = writeln!(main, "    p.{field} = {value};");
+            }
+            let _ = writeln!(main, "    print!(\"{{}}\\0\", {krate}::html(&p));");
+            let html = render(&c, &props).unwrap_or_else(|e| panic!("{file}: {e}"));
+            expected.push((format!("{file} {props:?}"), html));
+        }
+    }
+    main.push_str("}\n");
+    let Some(run) = app(&dir, &deps, &main) else {
+        return;
+    };
+    let drawn = String::from_utf8(run.stdout).expect("utf-8");
+    let drawn: Vec<&str> = drawn.split_terminator('\0').collect();
+    assert_eq!(drawn.len(), expected.len());
+    for ((what, want), got) in expected.iter().zip(drawn) {
+        assert_eq!(got, want, "{what}");
+    }
+}
+
+/// The first whole component written in Mzizi: its rules, which are a module, and its drawing.
+/// The expected markup is what the registry's Rust card writes for the same tickets.
+#[test]
+fn the_ticket_card_is_the_registrys_card() {
+    let dir = temp("card");
+    let of = root().join("examples/components/registration");
+    let card = of.join("registration_card.mz");
+    let out = build(&card, &dir.join("card"));
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(said(&out).contains("component `registration_card`"));
+    let crate_root = std::fs::read_to_string(dir.join("card/src/lib.rs")).expect("lib.rs");
+    assert!(crate_root.contains("#![no_std]\n#![forbid(unsafe_code)]"));
+    let main = r##"use mz_registration_card::{money::Money, registration as rules, registration_card as card};
+
+fn main() {
+    let tier = |id: &str, name: &str, minor, note: Option<&str>, remaining| rules::Tier {
+        id: id.into(), name: name.into(), amount: Some(Money { minor, currency: "USD".into() }),
+        words: String::new(), note: note.map(Into::into), remaining, sold_out: false,
+    };
+    let props = rules::Props {
+        tiers: vec![
+            tier("ga", "General admission", 1000, None, None),
+            tier("front", "Front <row> & \"more\"", 2550, None, Some(3)),
+            tier("early", "Early bird", 500, Some("Ends 'soon'"), Some(0)),
+        ],
+        locale: "en-ZW".into(), min: 1, max: 10, disabled: false, sending: false,
+        words: rules::english(),
+    };
+    let chosen = rules::start(&props, &Some("front".into()), Some(2));
+    let card = card::Props {
+        helper: Some("Doors open at six".into()),
+        action: Some("/register".into()),
+        core_props: Some(r#"{"tiers":[{"id":"ga","name":"General admission","priceMinor":1000},{"id":"front","name":"Front \u003crow> & \"more\"","priceMinor":2550,"remaining":3},{"id":"early","name":"Early bird","priceMinor":500,"note":"Ends 'soon'","remaining":0}],"currency":"USD","locale":"en-ZW","selected":"front","quantity":2}"#.into()),
+        ..card::defaults(&rules::shown(&props, &chosen))
+    };
+    println!("{}", card::html(&card));
+}
+"##;
+    let Some(run) = app(
+        &dir,
+        "mz-registration-card = { path = \"../card\" }\n",
+        main,
+    ) else {
+        return;
+    };
+    let expected = std::fs::read_to_string(of.join("registration_card.expected")).expect("card");
+    assert_eq!(String::from_utf8_lossy(&run.stdout), expected);
+
+    let (card, folder) = (card.to_str().expect("utf-8"), of.to_str().expect("utf-8"));
+    let contract = mz(&["contract", card]);
+    assert!(
+        contract.status.success() && said(&contract).contains("3 contract clauses, 0 failed"),
+        "{}",
+        said(&contract)
+    );
+    let check = mz(&["check", "--agent", card]);
+    assert!(check.status.success() && said(&check).contains("\"errors\":0"));
+    let all = mz(&["check", folder]);
+    assert!(all.status.success(), "{}", said(&all));
+}
+
+#[test]
+fn an_import_is_read_and_its_mistakes_are_named() {
+    let dir = temp("imports");
+    write(
+        &dir,
+        "shop.mz",
+        "module shop\n  public enum stock\n    plenty  say \"In stock\"\n    few     say \"A few left\"\n  end\n  public record product\n    field name: text\n    field stock: stock\n    field sizes: map(text, int)\n  end\n  record secret\n    field key: text\n  end\nend module shop\n",
+    );
+    let component = |imports: &str, ty: &str, view: &str| {
+        write(
+            &dir,
+            "tile.mz",
+            &format!(
+                "component tile\n{imports}  prop product: {ty}\n  view\n    row\n{view}    end\n  end\n  contract\n    slot is \"tile\"\n  end\nend component tile\n"
+            ),
+        )
+    };
+    let check = |file: &Path| said(&mz(&["check", file.to_str().expect("utf-8")]));
+    let import = "  import shop\n";
+    let slot = "      slot = \"tile\"\n";
+
+    // A record, an enum and its column, and the enum's variant in a condition.
+    let good = component(
+        import,
+        "shop.product",
+        &format!(
+            "{slot}      stock = product.stock\n      text = \"{{product.name}}: {{product.stock.say}}\"\n      when product.stock is few\n        mark\n          text = \"Hurry\"\n        end\n      end\n"
+        ),
+    );
+    assert!(check(&good).contains("0 errors"), "{}", check(&good));
+    let built = build(&good, &dir.join("out"));
+    assert!(built.status.success(), "{}", said(&built));
+
+    // An option of an imported enum, asked whether it is one of its variants.
+    let maybe = component(
+        import,
+        "option(shop.stock)",
+        &format!(
+            "{slot}      when product is none\n        nothing\n      else\n        mark\n          class = \"hurry\" when product is few else \"calm\"\n        end\n      end\n"
+        ),
+    );
+    let built = build(&maybe, &dir.join("maybe"));
+    assert!(built.status.success(), "{}", said(&built));
+
+    // Every command that reads a component reads one that imports.
+    let good = maybe;
+    let path = good.to_str().expect("utf-8");
+    let outline = mz(&["outline", path]);
+    assert!(
+        outline.status.success() && said(&outline).contains("  import shop\n"),
+        "{}",
+        said(&outline)
+    );
+    for command in ["hash", "ir"] {
+        assert!(mz(&[command, path]).status.success(), "{command}");
+    }
+    let source = std::fs::read_to_string(&good).expect("tile");
+    std::fs::write(
+        &good,
+        source.replace("  view\n", "  prop as: string\n  view\n"),
+    )
+    .expect("write");
+    let fixed = mz(&["fix", path]);
+    assert!(
+        fixed.status.success() && said(&fixed).contains("applied 1 exact"),
+        "{}",
+        said(&fixed)
+    );
+    assert!(
+        std::fs::read_to_string(&good)
+            .expect("tile")
+            .contains("prop as: text\n")
+    );
+
+    for (imports, ty, view, code, words) in [
+        ("", "shop.product", "", "MZ0701", "does not import"),
+        (import, "shop.secret", "", "MZ1004", "private"),
+        (
+            import,
+            "shop.produce",
+            "",
+            "MZ0701",
+            "no public record or enum `produce`",
+        ),
+        (
+            import,
+            "shop.product",
+            "      text = product.nam\n",
+            "MZ0708",
+            "`product.nam`",
+        ),
+        (
+            import,
+            "shop.product",
+            "      text = product.sizes\n",
+            "MZ0711",
+            "a view cannot show",
+        ),
+        ("  import shopp\n", "shop.product", "", "MZ1002", "shopp"),
+    ] {
+        let said = check(&component(imports, ty, &format!("{slot}{view}")));
+        assert!(said.contains(code) && said.contains(words), "{ty}: {said}");
+    }
+    // The text alone is not enough to check a component that imports.
+    let (_, report) = check_with_ast(&std::fs::read_to_string(&good).expect("tile"), "tile.mz");
+    assert!(report.diagnostics.iter().any(|d| d.code == "MZ1002"));
+}
+
+#[test]
+fn what_does_not_lower_is_said_and_a_trap_names_the_component() {
+    let dir = temp("refused");
+    for (kind, name) in [("enum", "props"), ("record", "markup")] {
+        let inside = if kind == "enum" { "x" } else { "field x: int" };
+        let own = write(
+            &dir,
+            "own.mz",
+            &format!(
+                "component own\n  {kind} {name}\n    {inside}\n  end\n  view\n    row\n      slot = \"own\"\n    end\n  end\nend component own\n"
+            ),
+        );
+        let out = build(&own, &dir.join("own"));
+        assert_eq!(out.status.code(), Some(1));
+        assert!(
+            said(&out).contains(&format!("`{name}` is a name the lowered component")),
+            "{}",
+            said(&out)
+        );
+    }
+    let out = build(&root().join("primitives/confirm_bar.mz"), &dir.join("bar"));
+    assert_eq!(out.status.code(), Some(1));
+    let text = said(&out);
+    assert!(
+        text.contains("confirm_bar.mz:") && text.contains("`alert` has no markup of its own"),
+        "{text}"
+    );
+    assert!(!dir.join("bar").exists(), "nothing is written");
+
+    let half = write(
+        &dir,
+        "half.mz",
+        "component half\n  prop of: int\n  view\n    row\n      slot = \"half\"\n      part = \"{100 / of}\"\n    end\n  end\n  contract\n    slot is \"half\"\n  end\nend component half\n",
+    );
+    let out = build(&half, &dir.join("half"));
+    assert!(out.status.success(), "{}", said(&out));
+    let code = std::fs::read_to_string(dir.join("half/src/half.rs")).expect("half.rs");
+    assert!(
+        code.contains(r#"MzAt { file: "half.mz", line: 6, col: 14, text: "100 / given.of" }"#),
+        "{code}"
+    );
+}
+
+/// What the checker asks of the forms that lower.
+#[test]
+fn the_checker_reads_flags_numbers_content_and_absence() {
+    let check = |props: &str, view: &str| {
+        let source = format!(
+            "component a\n{props}  view\n    row\n      slot = \"a\"\n{view}    end\n  end\n  contract\n    slot is \"a\"\n  end\nend component a\n"
+        );
+        let (_, report) = check_with_ast(&source, "a.mz");
+        report
+            .diagnostics
+            .iter()
+            .map(|d| format!("{} {}", d.code, d.say))
+            .collect::<Vec<_>>()
+            .join("\n")
+    };
+    for (props, view) in [
+        (
+            "  prop hint: option(text)\n",
+            "      title = none when hint is none else hint\n",
+        ),
+        (
+            "  prop hint: option(text)\n",
+            "      title = \"-\" when hint is none else \"{hint}!\"\n",
+        ),
+        (
+            "  prop on: bool\n",
+            "      disabled = on\n      hidden = false when on else true\n",
+        ),
+        (
+            "  prop share: float = 0.5\n",
+            "      share = share\n      weight = 1.25\n",
+        ),
+        (
+            "  prop body: content\n",
+            "      body\n      when body is none\n        nothing\n      end\n",
+        ),
+    ] {
+        assert_eq!(check(props, view), "", "{view}");
+    }
+    for (props, view, want) in [
+        (
+            "",
+            "      disabled = \"yes\"\n",
+            "MZ0711 `disabled = \"yes\"`",
+        ),
+        (
+            "  prop n: int\n",
+            "      hidden = n\n",
+            "MZ0711 `hidden = n`",
+        ),
+        (
+            "  prop hint: option(text)\n",
+            "      title = hint\n",
+            "MZ0710",
+        ),
+        (
+            "  prop hint: option(text)\n",
+            "      title = hint when hint is none else \"x\"\n",
+            "MZ0710",
+        ),
+        (
+            "  prop share: float = 1\n",
+            "      share = share\n",
+            "MZ0706",
+        ),
+        (
+            "  prop body: content\n",
+            "      text = body\n",
+            "MZ0711 `body` is content",
+        ),
+        ("  prop body: option(content)\n", "", "MZ0703"),
+        (
+            "  prop body: list(content)\n",
+            "",
+            "MZ0702 `content` is the type of a prop only",
+        ),
+        ("  prop body: content = none\n", "", "MZ0706"),
+    ] {
+        let said = check(props, view);
+        assert!(said.contains(want), "{view}: {said}");
+    }
+}

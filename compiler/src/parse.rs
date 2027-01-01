@@ -185,6 +185,7 @@ pub fn parse_program(src: &str, file: &str) -> (Option<Program>, Vec<Diagnostic>
         service: None,
         skipped: Vec::new(),
         too_deep: false,
+        contents: Vec::new(),
     };
     let component = p.parse_file();
     let program = match p.service.take() {
@@ -271,6 +272,9 @@ struct Parser {
     /// Whether `MZ0411` has been reported: it is reported once per file, because one
     /// nesting attack is one error however many blocks it puts past the cap.
     too_deep: bool,
+    /// The component's `content` props. One of these names alone on a view line places what
+    /// the caller passed, and opens no block (RFC-0017 §3).
+    contents: Vec<String>,
 }
 
 impl Parser {
@@ -348,6 +352,10 @@ impl Parser {
             Tok::Int(v) => {
                 self.bump();
                 v.to_string()
+            }
+            Tok::Float(v) => {
+                self.bump();
+                crate::numbers::mz_float_text(v)
             }
             Tok::Ident(name) => {
                 self.bump();
@@ -514,6 +522,22 @@ impl Parser {
             }
         };
         self.bump();
+        // `geometry.point`: a type of an imported module (RFC-0014 §1.3).
+        if matches!(self.peek(), Tok::Dot)
+            && let Some(Tok::Ident(member)) = self.tokens.get(self.pos + 1).map(|t| t.kind.clone())
+        {
+            self.bump();
+            let end = self.peek_span();
+            self.bump();
+            return Some(TypeExpr {
+                kind: TypeKind::Name(format!("{name}.{member}")),
+                span: Span {
+                    end_line: end.end_line,
+                    end_col: end.end_col,
+                    ..start
+                },
+            });
+        }
         if !matches!(self.peek(), Tok::LParen) {
             return Some(TypeExpr {
                 kind: TypeKind::Name(name),
@@ -649,6 +673,7 @@ impl Parser {
             name: name.clone(),
             name_span,
             docs,
+            imports: Vec::new(),
             uses: Vec::new(),
             enums: Vec::new(),
             records: Vec::new(),
@@ -690,6 +715,34 @@ impl Parser {
                     }
                     self.recover_line();
                 }
+                Tok::Ident(word)
+                    if word == "import"
+                        && matches!(
+                            self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                            Some(Tok::Ident(_))
+                        ) =>
+                {
+                    let at = self.peek_span();
+                    self.bump();
+                    let clean = component.uses.is_empty()
+                        && component.enums.is_empty()
+                        && component.records.is_empty()
+                        && component.props.is_empty()
+                        && component.view.is_none();
+                    if let Some(import) = self.ident() {
+                        component.imports.push(import);
+                    }
+                    if !clean {
+                        self.diags.push(Diagnostic::error(
+                            "MZ1006",
+                            &self.file,
+                            at,
+                            "an `import` comes first, before every other line of the component",
+                        ));
+                    }
+                    self.expect_line_end("`import <module>`");
+                    self.recover_line();
+                }
                 Tok::Keyword("enum") => {
                     if let Some(e) = self.parse_enum(&mut stack) {
                         component.enums.push(e);
@@ -701,7 +754,12 @@ impl Parser {
                     }
                 }
                 Tok::Keyword("prop") => match self.parse_prop() {
-                    Ok(pr) => component.props.push(pr),
+                    Ok(pr) => {
+                        if pr.ty == "content" {
+                            self.contents.push(pr.name.clone());
+                        }
+                        component.props.push(pr);
+                    }
                     Err(Some(name)) => component.broken.push(name),
                     Err(None) => {}
                 },
@@ -774,7 +832,7 @@ impl Parser {
                         &self.file,
                         span,
                         format!(
-                            "{} cannot start a line inside `component {}` — expected one of use, enum, record, prop, view, fn, contract, end",
+                            "{} cannot start a line inside `component {}` — expected one of import, use, enum, record, prop, view, fn, contract, end",
                             describe(&other), component.name
                         ),
                     ));
@@ -1546,12 +1604,16 @@ impl Parser {
             return None;
         }
 
-        // `nothing` — the only leaf, no block.
-        if matches!(self.peek(), Tok::Keyword("nothing")) {
+        // The two leaves, which open no block: `nothing`, and a `content` prop's name.
+        let leaf = match self.peek() {
+            Tok::Keyword("nothing") => Some("nothing".to_string()),
+            _ => self.places_content(),
+        };
+        if let Some(tag) = leaf {
             self.bump();
             self.recover_line();
             return Some(Element {
-                tag: "nothing".to_string(),
+                tag,
                 span,
                 attrs: Vec::new(),
                 children: Vec::new(),
@@ -1718,6 +1780,22 @@ impl Parser {
         self.skipped.push((span.start_line, last));
     }
 
+    /// The `content` prop this line places, when that is what it does: its name alone.
+    fn places_content(&self) -> Option<String> {
+        match self.peek() {
+            Tok::Ident(w)
+                if self.contents.contains(w)
+                    && matches!(
+                        self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                        Some(Tok::Newline | Tok::Eof | Tok::Doc(_)) | None
+                    ) =>
+            {
+                Some(w.clone())
+            }
+            _ => None,
+        }
+    }
+
     /// What a line does to the block depth, in a view, by the rules `parse_elements`,
     /// `parse_element` and `element_body` apply to it. [`Parser::skip_too_deep`] counts
     /// with this, so the skip and the parser cannot disagree about where a block ends.
@@ -1734,6 +1812,7 @@ impl Parser {
             Tok::Keyword("end") => LineKind::Closes,
             Tok::Keyword("match") => LineKind::Match,
             Tok::Keyword("when" | "for") => LineKind::Opens,
+            _ if self.places_content().is_some() => LineKind::Leaf,
             // `name = value`, and `name value` missing its `=` (`MZ0406`), are attributes.
             Tok::Ident(_) if matches!(next, Some(Tok::Equals)) || self.at_missing_equals() => {
                 LineKind::Leaf
@@ -2079,7 +2158,9 @@ impl Parser {
         }
         let mut k = self.pos + 1;
         match kind(k) {
-            Some(Tok::Str(_) | Tok::Int(_) | Tok::Keyword("true" | "false" | "none")) => k += 1,
+            Some(
+                Tok::Str(_) | Tok::Int(_) | Tok::Float(_) | Tok::Keyword("true" | "false" | "none"),
+            ) => k += 1,
             Some(Tok::Ident(_)) => {
                 k += 1;
                 while matches!(kind(k), Some(Tok::Dot))

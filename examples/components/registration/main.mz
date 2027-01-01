@@ -1,0 +1,49 @@
+## The ticket card's rules, used as an app uses them: a person chooses a ticket, changes the
+## number and sends it. `mz run examples/components/registration/main.mz` prints what
+## main.expected holds; CI compares the two.
+program main
+  import money
+  import registration
+
+  fn main
+    let p = props_of([tier("ga", "General admission", 1000, none), tier("front", "Front row", 2550, 3), tier("early", "Early bird", 500, 0)])
+    var now = registration.start(p, none, none)
+    print(line(p, now))
+    for each more in [4, 4, 4]
+      let next = registration.step_by(p, now, more)
+      now = next.choice
+      print("{line(p, now)}; says {next.say otherwise silent()}")
+    end
+    let front = registration.choose(p, now, "front")
+    print("{line(p, front.choice)}; says {front.say otherwise silent()}")
+    let early = registration.choose(p, front.choice, "early")
+    print("{line(p, early.choice)}; says {early.say otherwise silent()}")
+    let sent = registration.submit(p, early.choice)
+    print("the app hears: {sent.news}")
+    let none_left = props_of([tier("early", "Early bird", 500, 0)])
+    print(line(none_left, registration.start(none_left, none, none)))
+  end fn main
+
+  fn silent: text
+    return "nothing"
+  end fn silent
+
+  fn tier(id: text, name: text, minor: int, left: option(int)): registration.tier
+    return registration.tier(id = id, name = name, amount = money.money(minor = minor, currency = "USD"), words = "", note = none, remaining = left, sold_out = false)
+  end fn tier
+
+  fn props_of(tiers: list(registration.tier)): registration.props
+    return registration.props(tiers = tiers, locale = "en-ZW", min = 1, max = 10, disabled = false, sending = false, words = registration.english())
+  end fn props_of
+
+  fn line(p: registration.props, c: registration.choice): text
+    let s = registration.shown(p, c)
+    let none_chosen = "no ticket"
+    let sum = when s.total is none
+      "no total"
+    else
+      s.total.words
+    end
+    return "{s.quantity} of at most {s.max}, {c.tier otherwise none_chosen}: {sum}, can send: {s.can_send}"
+  end fn line
+end program main

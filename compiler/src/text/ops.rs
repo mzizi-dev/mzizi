@@ -54,17 +54,60 @@ pub fn mz_text_slice(s: &str, a: i64, b: i64) -> Option<String> {
     Some(s.chars().skip(a).take(len).collect())
 }
 
+/// The byte offset of the first `t` in `s`, or `None`. Both are UTF-8, so a match starts and
+/// ends between characters. It looks at each place in turn: `str`'s own search is about 4 KB
+/// of a WebAssembly module, a quarter of what a component's rules may weigh.
+pub fn mz_text_seek(s: &str, t: &str) -> Option<usize> {
+    if t.is_empty() {
+        return Some(0);
+    }
+    s.as_bytes()
+        .windows(t.len())
+        .position(|w| w == t.as_bytes())
+}
+
+/// `s.replace(t, by = with)` (RFC-0013 §10): every `t`, left to right, none overlapping. An
+/// empty `t` is between every two characters and at both ends, as `str::replace` has it.
+pub fn mz_text_replace(s: &str, t: &str, with: &str) -> String {
+    let mut out = String::new();
+    if t.is_empty() {
+        out.push_str(with);
+        for c in s.chars() {
+            out.push(c);
+            out.push_str(with);
+        }
+        return out;
+    }
+    let mut rest = s;
+    while let Some(at) = mz_text_seek(rest, t) {
+        let Some((before, after)) = rest.split_at_checked(at) else {
+            break;
+        };
+        out.push_str(before);
+        out.push_str(with);
+        rest = after.strip_prefix(t).map_or("", |left| left);
+    }
+    out.push_str(rest);
+    out
+}
+
 /// `s.find(t)` (RFC-0013 §10): the scalar-value index of the first occurrence of `t`, or
-/// `None`. `find` gives a byte offset, which is always a character boundary; counting the
+/// `None`. The byte offset of a match is always a character boundary; counting the
 /// characters before it turns that into a scalar-value index. `""` is found at `0`.
 pub fn mz_text_find(s: &str, t: &str) -> Option<i64> {
-    let at = s.find(t)?;
+    let at = mz_text_seek(s, t)?;
     i64::try_from(s.char_indices().take_while(|&(i, _)| i < at).count()).ok()
 }
 
 /// `s.chars()` (RFC-0013 §10): one text per Unicode scalar value, in order.
 pub fn mz_text_chars(s: &str) -> Vec<String> {
     s.chars().map(String::from).collect()
+}
+
+/// The same characters, each as the part of `s` it is, for a loop over them.
+pub fn mz_text_each(s: &str) -> impl Iterator<Item = &str> {
+    s.char_indices()
+        .map(|(i, c)| s.get(i..i + c.len_utf8()).map_or("", |part| part))
 }
 
 /// `s.split(sep)` (RFC-0013 §10), or the trap's reason: an empty `sep` (a literal one is
@@ -90,24 +133,4 @@ pub fn mz_text_parse_int(s: &str) -> Option<i64> {
         return None;
     }
     s.parse::<i64>().ok()
-}
-
-/// `s.parse_float()` (RFC-0013 §10): an optional `-`, one or more ASCII digits, and an
-/// optional `.` followed by one or more digits. No exponent, no leading `+`, no `inf` or
-/// `nan`, so `"1."` and `".5"` are `None`. A number too large for a `float` is `None` too,
-/// so a successful parse is always a finite `float`.
-pub fn mz_text_parse_float(s: &str) -> Option<f64> {
-    let body = match s.strip_prefix('-') {
-        Some(rest) => rest,
-        None => s,
-    };
-    let digits = |d: &str| !d.is_empty() && d.bytes().all(|b| b.is_ascii_digit());
-    let (whole, fraction) = match body.split_once('.') {
-        Some((whole, fraction)) => (whole, Some(fraction)),
-        None => (body, None),
-    };
-    if !digits(whole) || fraction.is_some_and(|f| !digits(f)) {
-        return None;
-    }
-    s.parse::<f64>().ok().filter(|v| v.is_finite())
 }

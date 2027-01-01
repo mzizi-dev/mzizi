@@ -127,18 +127,9 @@ impl Lower<'_> {
     /// its type is not `Copy` (RFC-0013 §14.1).
     pub(super) fn field(&mut self, base: &Expr, name: &str) -> String {
         if let Ty::Record(_) = self.ty(base) {
-            let t = self.field_ty(base, name);
-            // A binding's field is read in place, without copying the whole record.
-            let owner = match &base.kind {
-                ExprKind::Name(n) => ident(n),
-                _ => self.atom(base),
-            };
-            let read = format!("{owner}.{}", ident(name));
-            return if t.is_copy() {
-                read
-            } else {
-                format!("{read}.clone()")
-            };
+            // A field of a place is read there (`Lower::read`), so this is a field of a value
+            // just made, which gives it up.
+            return format!("({}).{}", self.expr(base), ident(name));
         }
         format!("{}.{}()", self.atom(base), ident(name))
     }
@@ -185,8 +176,7 @@ impl Lower<'_> {
         for a in arms {
             if let Some((name, _)) = &a.binding {
                 let is_error = matches!(a.values.first().map(|v| &v.kind), Some(ExprKind::Name(n)) if n == "error");
-                self.types
-                    .insert(name.clone(), if is_error { err } else { ok });
+                self.own(name, if is_error { err } else { ok });
             }
         }
     }
@@ -204,7 +194,7 @@ impl Lower<'_> {
         };
         let name = match &a.binding {
             Some((name, _)) => {
-                self.types.insert(name.clone(), bound);
+                self.own(name, bound);
                 ident(name)
             }
             None => "_".to_string(),

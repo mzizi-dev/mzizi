@@ -11,7 +11,7 @@ use std::{
 };
 
 mod cli;
-pub use cli::project_command;
+pub use cli::{library_command, project_command};
 
 use crate::{
     diagnostic::{Confidence, Fix, Span},
@@ -25,6 +25,9 @@ pub enum FileKind {
     Program,
     /// A sibling module.
     Module,
+    /// A component that imports modules, or one that is being built. It is an entry only,
+    /// and is checked and lowered as the module [`crate::run::component`] writes for it.
+    Component,
 }
 
 /// A valid flat import and its location in the importing file.
@@ -115,6 +118,17 @@ pub struct Project {
     pub files: Vec<SourceFile>,
     /// Closure diagnostics (not the eventual body diagnostics).
     pub diagnostics: Vec<LoadError>,
+    /// Set when the entry is the module written for a component.
+    pub component: Option<ComponentSource>,
+}
+
+/// Where a component's module came from.
+#[derive(Clone, Debug)]
+pub struct ComponentSource {
+    /// The component's file.
+    pub file: String,
+    /// For each line of the module, the place in that file it was written for.
+    pub spans: Vec<Span>,
 }
 
 fn flat_name(name: &str) -> bool {
@@ -132,6 +146,15 @@ fn ident(token: &Token) -> Option<&str> {
         Tok::Ident(word) => Some(word),
         _ => None,
     }
+}
+
+/// The first word of the first line that is not a comment.
+fn first_word(source: &str) -> Option<&str> {
+    source
+        .lines()
+        .map(str::trim)
+        .find(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("//"))
+        .and_then(|line| line.split_whitespace().next())
 }
 
 fn is_line_content(t: &Token) -> bool {
@@ -205,7 +228,9 @@ fn foreign_spelling(line: &str) -> Option<(u32, u32, String, Confidence)> {
 /// Parse only the declaration and the contiguous import header. Keep the actual
 /// lexer and spans, rather than treating arbitrary body text as a file path.
 fn header(file: &str, source: String, diagnostics: &mut Vec<LoadError>) -> Option<SourceFile> {
-    for (i, line) in source.lines().enumerate() {
+    // A component's own parser reports what does not belong in one, and `use` is its word.
+    let component = is_component(&source);
+    for (i, line) in source.lines().enumerate().filter(|_| !component) {
         if let Some((col, len, replacement, confidence)) = foreign_spelling(line) {
             let span = Span::single(i as u32 + 1, col, len);
             diagnostics.push(LoadError::error(LoadErrorKind::ForeignSpelling, file, span,
@@ -227,6 +252,7 @@ fn header(file: &str, source: String, diagnostics: &mut Vec<LoadError>) -> Optio
     let kind = match line.first().and_then(ident) {
         Some("program") => FileKind::Program,
         Some("module") => FileKind::Module,
+        _ if component => FileKind::Component,
         _ => {
             diagnostics.push(LoadError::error(
                 LoadErrorKind::Declaration,
@@ -251,10 +277,11 @@ fn header(file: &str, source: String, diagnostics: &mut Vec<LoadError>) -> Optio
     let declaration_is_clean = !lex_errors
         .iter()
         .any(|d| d.span.start_line == line[0].span.start_line);
-    if !declaration_is_clean
-        || line.iter().filter(|t| is_line_content(t)).count() != 2
-        || stem != Some(name)
-        || !flat_name(name)
+    if kind != FileKind::Component
+        && (!declaration_is_clean
+            || line.iter().filter(|t| is_line_content(t)).count() != 2
+            || stem != Some(name)
+            || !flat_name(name))
     {
         diagnostics.push(LoadError::error(
             LoadErrorKind::Declaration,
@@ -391,6 +418,7 @@ pub fn load(entry: &Path) -> io::Result<Project> {
             entry: file,
             files: vec![],
             diagnostics,
+            component: None,
         });
     };
     let entry_name = first.name.clone();
@@ -469,11 +497,15 @@ pub fn load(entry: &Path) -> io::Result<Project> {
             continue;
         };
         if loaded.kind != FileKind::Module {
+            let kind = match loaded.kind {
+                FileKind::Component => "component",
+                _ => "program",
+            };
             diagnostics.push(LoadError::error(
                 LoadErrorKind::ProgramImport,
                 &from,
                 import.span,
-                format!("program `{name}` cannot be imported"),
+                format!("{kind} `{name}` cannot be imported"),
             ));
             continue;
         }
@@ -503,6 +535,7 @@ pub fn load(entry: &Path) -> io::Result<Project> {
         entry: file,
         files,
         diagnostics,
+        component: None,
     })
 }
 
@@ -833,7 +866,8 @@ pub fn check_bodies(
             .find(|f| f.file == file.file)
             .ok_or(BodyCheckError::InvalidSource)?;
         let body = file.body.as_ref().ok_or(BodyCheckError::InvalidSource)?;
-        let ns = body_namespace(parsed, file)?;
+        let mut ns = body_namespace(parsed, file)?;
+        ns.component = project.component.is_some() && file.file == project.entry;
         diagnostics.extend(crate::program::check_with_namespace(
             body,
             &source.file,
@@ -1017,18 +1051,32 @@ pub(crate) fn body_namespace(
     Ok(ns)
 }
 
+/// Whether a source file holds a component.
+pub fn is_component(source: &str) -> bool {
+    first_word(source) == Some("component")
+}
+
+/// Whether a component has an `import` line.
+fn imports(component: &str) -> bool {
+    component.lines().any(|line| {
+        let mut words = line.split_whitespace();
+        words.next() == Some("import")
+            && words
+                .next()
+                .is_some_and(|w| w.starts_with(|c: char| c.is_ascii_alphabetic()))
+    })
+}
+
 /// Detect the contextual project syntax without changing the established
 /// single-file component/service/program path. Comments, string literals,
 /// ordinary calls named `import`, and bindings named `public` do not select it.
 pub fn requires_project(source: &str) -> bool {
     // Avoid lexing the large ordinary component/service registry twice.
-    let first_word = source
-        .lines()
-        .map(str::trim)
-        .find(|line| !line.is_empty() && !line.starts_with('#') && !line.starts_with("//"))
-        .and_then(|line| line.split_whitespace().next());
+    if is_component(source) {
+        return imports(source);
+    }
     if !matches!(
-        first_word,
+        first_word(source),
         Some("program" | "Program" | "module" | "Module")
     ) {
         return false;
@@ -1227,6 +1275,9 @@ pub struct ProjectInspection {
     pub issues: Vec<ProjectIssue>,
     /// Whether body checking actually ran.
     pub body_checked: bool,
+    /// A component that checks and does not lower yet: its file and what stopped it, for a
+    /// build to say.
+    pub refused: Option<(String, crate::run::component::Refusal)>,
 }
 
 impl ProjectInspection {
@@ -1238,8 +1289,213 @@ impl ProjectInspection {
 
 /// Check a real path, with no disguised success on a skipped body checker.
 /// Loader/parser issues are reported before name resolution to avoid cascades.
+///
+/// A component is checked as the component it is, with the types of what it imports, and then
+/// as the module it lowers to. The inspection returned is that module's, so what builds a
+/// module builds a component.
 pub fn inspect_path(entry: &Path) -> io::Result<ProjectInspection> {
-    let project = load(entry)?;
+    Ok(inspect_entry(entry)?.1)
+}
+
+/// [`inspect_path`], with the component when the entry is one that checks.
+fn inspect_entry(entry: &Path) -> io::Result<(Option<crate::ast::Component>, ProjectInspection)> {
+    let mut project = load(entry)?;
+    if project
+        .files
+        .first()
+        .is_none_or(|f| f.kind != FileKind::Component)
+    {
+        return Ok((None, inspect(project)));
+    }
+    let file = project.files.remove(0);
+    let mut inspection = inspect(project);
+    // A module of its own that does not check leaves nothing true to say about its types.
+    if inspection.issues.iter().any(ProjectIssue::is_error) {
+        return Ok((None, inspection));
+    }
+    let imported = imported(&inspection.parsed, &file);
+    let (program, diagnostics) = crate::front_end_with(&file.source, &file.file, &imported);
+    let mut report = crate::diagnostic::CheckReport { diagnostics };
+    report.disjoint_exact_fixes();
+    report.sort();
+    let failed = report.error_count() > 0;
+    inspection
+        .issues
+        .extend(report.diagnostics.into_iter().map(ProjectIssue::Diagnostic));
+    let Some(crate::parse::Program::Component(component)) = program.filter(|_| !failed) else {
+        return Ok((None, inspection));
+    };
+    let module = match crate::run::component::module(&component, &imported) {
+        Ok(module) => module,
+        Err(refused) => {
+            // It checks; it is a build of it that stops here.
+            inspection.refused = Some((file.file, refused));
+            return Ok((Some(component), inspection));
+        }
+    };
+    let mut project = inspection.project;
+    let mut imports = file.imports;
+    for name in module.imports {
+        if !imports.iter().any(|i| i.name == name) {
+            imports.push(Import {
+                name,
+                span: component.name_span,
+            });
+        }
+    }
+    project.entry = format!("{}.mz", component.name);
+    project.files.insert(
+        0,
+        SourceFile {
+            file: project.entry.clone(),
+            name: component.name.clone(),
+            kind: FileKind::Module,
+            source: module.source,
+            imports,
+        },
+    );
+    project.component = Some(ComponentSource {
+        file: file.file,
+        spans: module.spans,
+    });
+    let found = inspection.issues;
+    let mut inspection = inspect(project);
+    // The component checked, so what the module's own check adds is about its lowering. It is
+    // reported where the component wrote it.
+    let source = inspection.project.component.as_ref();
+    for issue in &mut inspection.issues {
+        if let (Some(source), true) = (source, issue.file() == inspection.project.entry) {
+            let mut d = issue.diagnostic();
+            let line = (d.span.start_line as usize).saturating_sub(1);
+            d.span = source.spans.get(line).copied().unwrap_or(d.span);
+            d.file.clone_from(&source.file);
+            d.fix = None;
+            *issue = ProjectIssue::Diagnostic(d);
+        }
+    }
+    inspection.issues.extend(
+        found
+            .into_iter()
+            .filter(|i| matches!(i, ProjectIssue::Diagnostic(d) if d.file == source_file(source))),
+    );
+    Ok((Some(component), inspection))
+}
+
+fn source_file(source: Option<&ComponentSource>) -> &str {
+    source.map_or("", |s| s.file.as_str())
+}
+
+/// The public types a component can name, from the modules loaded with it.
+fn imported(parsed: &ParsedProject, component: &SourceFile) -> crate::resolve::Imported {
+    use crate::resolve::{Imported, Ty as View};
+    fn view(ty: crate::expr::Ty) -> View {
+        use crate::expr::Ty;
+        match ty {
+            Ty::Int => View::Int,
+            Ty::Float => View::Float,
+            Ty::Bool => View::Bool,
+            Ty::Text => View::Text,
+            Ty::Enum(n) => View::Enum(n.to_owned()),
+            Ty::Record(n) => View::Record(n.to_owned()),
+            Ty::List(t) => View::List(Box::new(view(*t))),
+            Ty::Option(t) => View::Option(Box::new(view(*t))),
+            other => View::Other(other.name().to_owned()),
+        }
+    }
+    let mut out = Imported {
+        modules: component.imports.iter().map(|i| i.name.clone()).collect(),
+        ..Imported::default()
+    };
+    for file in &parsed.files {
+        let Some(body) = &file.body else { continue };
+        let module = body.name.as_str();
+        let public = |name: &str| file.syntax.exports.iter().any(|e| e.name == name);
+        for record in &body.records {
+            let name = format!("{module}.{}", record.name);
+            if !public(&record.name) {
+                out.private.insert(name);
+                continue;
+            }
+            let fields = (record.fields.iter())
+                .map(|f| (f.name.clone(), view(qualify_type(module, f.ty.ty))))
+                .collect();
+            out.records.insert(name, fields);
+        }
+        for e in &body.enums {
+            let name = format!("{module}.{}", e.name);
+            if !public(&e.name) {
+                out.private.insert(name);
+                continue;
+            }
+            out.enums.push(crate::ast::EnumDecl {
+                name,
+                variants: (e.variants.iter())
+                    .map(|v| crate::ast::Variant {
+                        name: v.name.clone(),
+                        span: v.span,
+                        columns: (v.columns.iter())
+                            .map(|c| (c.name.clone(), written(&c.value)))
+                            .collect(),
+                    })
+                    .collect(),
+            });
+        }
+    }
+    out
+}
+
+/// A column's literal as a component writes one: text in quotes, with nothing escaped.
+fn written(value: &crate::expr::Expr) -> String {
+    use crate::expr::{ExprKind, TextPart};
+    match &value.kind {
+        ExprKind::Text(parts) => {
+            let text: String = (parts.iter())
+                .map(|p| match p {
+                    TextPart::Lit(t) => t.as_str(),
+                    TextPart::Expr(_) => "",
+                })
+                .collect();
+            format!("\"{text}\"")
+        }
+        _ => crate::expr::canonical(value),
+    }
+}
+
+/// A component that imports a module: its tree when it checks, and everything the check found
+/// in it and in what it imports.
+pub fn component_report(
+    entry: &Path,
+) -> io::Result<(
+    Option<crate::ast::Component>,
+    crate::diagnostic::CheckReport,
+)> {
+    let (component, inspection) = inspect_entry(entry)?;
+    let diagnostics = (inspection.issues.iter())
+        .map(ProjectIssue::diagnostic)
+        .collect();
+    let mut report = crate::diagnostic::CheckReport { diagnostics };
+    report.sort();
+    Ok((component, report))
+}
+
+/// `mz contract` on a component that imports a module: the check, then its contract.
+pub fn component_contract(
+    entry: &Path,
+) -> io::Result<(crate::diagnostic::CheckReport, crate::contract::Tally)> {
+    let (component, mut report) = component_report(entry)?;
+    let mut tally = crate::contract::Tally::default();
+    if let (Some(component), 0) = (component, report.error_count()) {
+        let file = entry.file_name().unwrap_or_default().to_string_lossy();
+        let (evaluated, mut failures) = crate::contract::evaluate(&component, &file);
+        tally = evaluated;
+        report.diagnostics.append(&mut failures);
+    }
+    report.sort();
+    Ok((report, tally))
+}
+
+/// Check a loaded project.
+fn inspect(project: Project) -> ProjectInspection {
     let parsed = parse_loaded(&project);
     let mut issues: Vec<_> = parsed
         .loader_errors
@@ -1318,10 +1574,11 @@ pub fn inspect_path(entry: &Path) -> io::Result<ProjectInspection> {
                 b.span().start_col,
             ))
     });
-    Ok(ProjectInspection {
+    ProjectInspection {
         project,
         parsed,
         issues,
         body_checked,
-    })
+        refused: None,
+    }
 }

@@ -1,0 +1,68 @@
+## Values that may be missing (RFC-0013 §8): an option as a field, a parameter, a return type
+## and a `var`. `none` is the missing one, and a value where an option is expected is there.
+## After `is not none` is known, the option is read as its value.
+## `mz run examples/options.mz` prints what options.expected holds; CI compares the two.
+program options
+
+  ## A ticket with no `left` has no limit.
+  record ticket
+    field name: text
+    field left: option(int)
+    field note: option(text)
+  end
+
+  fn main
+    let front = ticket(name = "Front row", left = 3, note = none)
+    let day = ticket(name = "Day pass", left = none, note = "From the door")
+    print(front)
+    print(line(front))
+    print(line(day))
+    print("{can_take(front, 4)} {can_take(day, 4)}")
+    print(after_one(front) otherwise "no limit")
+    print(after_one(day) otherwise "no limit")
+    let found = called([front, day], "Day pass")
+    when found is not none
+      print("found {found.name}")
+    end
+    print(called([front, day], "VIP") is none)
+    var best: option(int) = none
+    for each n in [4, 9, 2]
+      when best is none or n > best
+        best = n
+      end
+    end
+    print(best otherwise 0)
+  end fn main
+
+  fn line(t: ticket): text
+    let left = when t.left is none
+      "no limit"
+    else
+      "{t.left} left"
+    end
+    return "{t.name}: {t.note otherwise left}"
+  end fn line
+
+  ## Whether `n` of a ticket can be had.
+  fn can_take(t: ticket, n: int): bool
+    return t.left is none or t.left >= n
+  end fn can_take
+
+  ## The limit once one is taken, in words. After the guard, `t.left` is an int.
+  fn after_one(t: ticket): option(text)
+    when t.left is none
+      return none
+    end
+    return "{t.left - 1} left after one"
+  end fn after_one
+
+  fn called(tickets: list(ticket), name: text): option(ticket)
+    for each t in tickets
+      when t.name is name
+        return t
+      end
+    end
+    return none
+  end fn called
+
+end program options
