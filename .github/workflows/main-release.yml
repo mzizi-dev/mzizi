@@ -43,7 +43,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          passed="$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&event=push&status=success" --jq .total_count)"
+          runs="repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs"
+          passed="$(gh api "${runs}?head_sha=${GITHUB_SHA}&event=push&status=success" --jq .total_count)"
           if [ "$passed" -eq 0 ]; then
             echo "::error::CI has not passed on ${GITHUB_SHA}. Wait for it, or fix it, and run this again."
             exit 1
