@@ -584,7 +584,7 @@ let area = mzizi_geometry::geometry::area(3.0, 4.0);
 **Built for #153, and how it differs from a program** (`compiler/src/run/library.rs`,
 `compiler/tests/library.rs`):
 
-- The entry is a `module`, or a `component` (RFC-0017 §10). A `program` has a `main` and is refused.
+- The entry is a `module`, a `component` (RFC-0017 §10), or a folder of components (§11.1 there). A `program` has a `main` and is refused.
 - **A trap panics**, with the line a program would write, and the caller decides what happens next. A
   program writes that line and exits 101, which a library has no right to do.
 - **A parameter of text, a record, a collection or an option is passed by reference**, and a value is

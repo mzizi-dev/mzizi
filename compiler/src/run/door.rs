@@ -1,6 +1,6 @@
 //! A component's library for a host that is not Rust (RFC-0017 §11.7).
 //!
-//! Beside the lowered modules the library has `step`, `draw` and `page`, which take and give
+//! Beside the lowered modules the library has `draw`, `step` and `page`, which take and give
 //! JSON: the props an app passes, what the component remembers, and what a person did. A page
 //! calls `step` as a WebAssembly module (the `page` feature), with the script it already has
 //! for the components written in Rust.
@@ -18,6 +18,7 @@ use crate::program::{Program, RecordDecl};
 const RUNTIME: &str = include_str!("door/runtime.rs");
 const FLOAT: &str = include_str!("door/float.rs");
 const PAGE: &str = include_str!("door/page.rs");
+const MEMORY: &str = include_str!("door/memory.rs");
 
 /// The generated file, in the library's `src`.
 pub(super) const FILE: &str = "mz_door";
@@ -34,12 +35,19 @@ pub struct Door {
     pub reshapes: bool,
 }
 
-/// What the library's root says of the door: its functions, and whether a page can call it.
+/// The door of a library: its files, and what the library's root says of them.
 pub(super) struct Made {
-    pub(super) code: String,
-    pub(super) exports: &'static str,
+    pub(super) files: Vec<(String, String)>,
+    pub(super) exports: String,
     /// Whether a page can call it.
     pub(super) answers: bool,
+}
+
+/// A component with its module, for a door.
+#[derive(Clone, Copy)]
+pub(super) struct Part<'a> {
+    pub(super) module: &'a Program,
+    pub(super) door: &'a Door,
 }
 
 struct Maker<'a> {
@@ -52,51 +60,104 @@ struct Maker<'a> {
     done: BTreeSet<(String, String)>,
     todo: Vec<(String, String)>,
     float: bool,
+    /// What several components can need, and the door has once.
+    shared: BTreeSet<&'static str>,
 }
 
-/// The door of `own`, whose types may be in any of `modules`.
+/// The door to these components, whose types may be in any of `modules`. A library of one
+/// component answers for it, and the library of a `folder` is told which one is meant.
 pub(super) fn door<'a>(
-    own: &'a Program,
+    parts: &[Part<'a>],
     modules: impl Iterator<Item = &'a Program>,
-    door: &'a Door,
+    folder: bool,
+    no_std: impl FnOnce(&str) -> bool,
 ) -> Option<Made> {
+    let first = parts.first()?;
     let mut m = Maker {
         modules: modules.map(|p| (p.name.as_str(), p)).collect(),
-        own,
-        door,
+        own: first.module,
+        door: first.door,
         done: BTreeSet::new(),
         todo: Vec::new(),
         float: false,
+        shared: BTreeSet::new(),
     };
-    let props = m.record("props")?;
-    let live = m.record("answer").is_some();
-    let mut code = m.props(props);
-    if live {
-        code.push_str(&m.answers()?);
-    }
-    code.push_str(&m.draw(props, live));
-    while let Some((module, name)) = m.todo.pop() {
-        if m.done.insert((module.clone(), name.clone())) {
-            code.push_str(&m.convert(&module, &name)?);
+    let mut files = Vec::new();
+    let (mut types, mut mods) = (String::new(), String::new());
+    let (mut draws, mut steps, mut names) = (String::new(), String::new(), Vec::new());
+    for part in parts {
+        (m.own, m.door) = (part.module, part.door);
+        let props = m.record("props")?;
+        let live = m.record("answer").is_some();
+        let name = part.module.name.replace('_', "-");
+        let rust = super::ident(&part.module.name);
+        let mut code = format!(
+            "//! `{}` for a host that is not Rust: JSON goes in and comes out.\nuse super::*;\n",
+            part.module.name
+        );
+        if live {
+            let _ = write!(
+                code,
+                "\n/// What a page calls the component.\nconst NAME: &str = {name:?};\n"
+            );
+            let _ = writeln!(steps, "        {name:?} => {rust}::step(input),");
+        }
+        let _ = writeln!(draws, "        {name:?} => {rust}::draw(input),");
+        code.push_str(&m.props(props));
+        if live {
+            code.push_str(&m.answers()?);
+        }
+        code.push_str(&m.draw(props, live));
+        let file = format!("{FILE}_{}.rs", part.module.name);
+        let _ = writeln!(mods, "#[path = {file:?}]\npub mod {rust};");
+        files.push((format!("src/{file}"), code));
+        names.push((name, live));
+        while let Some((module, name)) = m.todo.pop() {
+            if m.done.insert((module.clone(), name.clone())) {
+                types.push_str(&m.convert(&module, &name)?);
+            }
         }
     }
-    let float = if m.float { FLOAT } else { "" };
+    let answers = !steps.is_empty();
     let mut out = format!(
-        "//! `{}` for a host that is not Rust: JSON goes in and comes out.\nuse crate::*;\n\n{RUNTIME}{float}{code}",
-        own.name
+        "//! What a host that is not Rust calls: JSON goes in and comes out.\nuse crate::*;\n\n{mods}\n{RUNTIME}{}",
+        if m.float { FLOAT } else { "" }
     );
-    if live {
-        let name = own.name.replace('_', "-");
+    out.extend(m.shared.iter().copied());
+    out.push_str(&types);
+    if folder {
+        let names: Vec<&str> = names.iter().map(|(n, _)| n.as_str()).collect();
         let _ = write!(
             out,
-            "\n/// What a page calls the component.\nconst NAME: &str = {name:?};\n"
+            "\n/// Every component here, by the name `draw` and `step` take.\npub const PARTS: &[&str] = &{names:?};\n\n/// The component called `part` as HTML: `draw` in its own module.\npub fn draw(part: &str, input: &str) -> String {{\n    match part {{\n{draws}        _ => no_part(part),\n    }}\n}}\n"
         );
-        out.push_str(PAGE);
     }
+    if answers {
+        let _ = write!(
+            out,
+            "\n/// One step of the component called `part`: `step` in its own module.\npub fn step(part: &str, input: &str) -> String {{\n    match part {{\n{steps}        _ => no_part(part),\n    }}\n}}\n"
+        );
+    }
+    if folder || answers {
+        out.push_str(NO_PART);
+    }
+    if answers {
+        out.push_str(PAGE);
+        if no_std(&out) {
+            out.push_str(MEMORY);
+        }
+    }
+    files.push((format!("src/{FILE}.rs"), out));
+    let exports = match (folder, answers) {
+        (true, true) => "{PARTS, draw, step}".to_string(),
+        (true, false) => "{PARTS, draw}".to_string(),
+        (false, true) => format!("{}::{{draw, page, step}}", super::ident(&first.module.name)),
+        (false, false) => format!("{}::draw", super::ident(&first.module.name)),
+    };
     Some(Made {
-        code: out,
-        exports: if live { "{draw, page, step}" } else { "draw" },
-        answers: live,
+        files,
+        exports,
+        answers,
     })
 }
 
@@ -185,7 +246,7 @@ impl<'a> Maker<'a> {
                 .collect();
             let _ = write!(
                 out,
-                "\nimpl Given for {rust} {{\n    fn given(v: &Json<'_>, at: &str) -> Result<Self, String> {{\n        let n = one_of(v, at, &{words:?})?;\n        Ok([{}][n])\n    }}\n}}\n\nimpl Told for {rust} {{\n    fn told(&self, out: &mut String) {{\n        quoted(&self.mz_text(), out);\n    }}\n}}\n",
+                "\nimpl Given for {rust} {{\n    fn given(v: &Json<'_>, at: &At<'_>) -> Result<Self, String> {{\n        let n = one_of(v, at, &{words:?})?;\n        Ok([{}][n])\n    }}\n}}\n\nimpl Told for {rust} {{\n    fn told(&self, out: &mut String) {{\n        quoted(&self.mz_text(), out);\n    }}\n}}\n",
                 ours.join(", ")
             );
             return Some(out);
@@ -195,12 +256,12 @@ impl<'a> Maker<'a> {
         for f in &r.fields {
             self.reach(module, f.ty.ty);
             let (field, key) = (super::ident(&f.name), camel(&f.name));
-            let _ = writeln!(given, "            {field}: field(v, {:?}, at)?,", f.name);
+            let _ = writeln!(given, "            {field}: field(v, {key:?}, at)?,");
             let _ = writeln!(told, "        tell(out, {key:?}, &self.{field});");
         }
         let _ = write!(
             out,
-            "\nimpl Given for {rust} {{\n    fn given(v: &Json<'_>, at: &str) -> Result<Self, String> {{\n        object(v, at)?;\n        Ok(Self {{\n{given}        }})\n    }}\n}}\n\nimpl Told for {rust} {{\n    fn told(&self, out: &mut String) {{\n        out.push('{{');\n{told}        out.push('}}');\n    }}\n}}\n"
+            "\nimpl Given for {rust} {{\n    fn given(v: &Json<'_>, at: &At<'_>) -> Result<Self, String> {{\n        object(v, at)?;\n        Ok(Self {{\n{given}        }})\n    }}\n}}\n\nimpl Told for {rust} {{\n    fn told(&self, out: &mut String) {{\n        out.push('{{');\n{told}        out.push('}}');\n    }}\n}}\n"
         );
         Some(out)
     }
@@ -211,7 +272,7 @@ impl<'a> Maker<'a> {
         self.done
             .insert((self.own.name.clone(), "props".to_string()));
         let mut out = format!(
-            "\n/// The props, and a place for each slot the host has content for.\nfn props(input: &Json<'_>) -> Result<{rust}, String> {{\n    let (v, slots) = (input.get(\"props\"), input.get(\"slots\"));\n    if !v.is_null() {{\n        object(v, \"props\")?;\n    }}\n"
+            "\n/// The props, and a place for each slot the host has content for.\nfn props(input: &Json<'_>) -> Result<{rust}, String> {{\n    let (v, slots) = (input.get(\"props\"), input.get(\"slots\"));\n    if !v.is_null() {{\n        object(v, &At::Name(\"props\"))?;\n    }}\n"
         );
         let mut args = Vec::new();
         for f in &props.fields {
@@ -222,10 +283,10 @@ impl<'a> Maker<'a> {
             if self.door.needed.contains(&f.name) {
                 let _ = writeln!(
                     out,
-                    "    let given_{}: {} = field(v, {:?}, \"\")?;",
+                    "    let given_{}: {} = field(v, {:?}, &At::Name(\"\"))?;",
                     f.name,
                     self.type_of(ty),
-                    f.name
+                    camel(&f.name)
                 );
                 let lent = if super::by_value(ty) { "" } else { "&" };
                 args.push(format!("{lent}given_{}", f.name));
@@ -238,7 +299,7 @@ impl<'a> Maker<'a> {
             if changes { "mut " } else { "" },
             args.join(", ")
         );
-        let names: Vec<&str> = (self.own_props()).collect();
+        let names: Vec<String> = (self.own_props()).map(camel).collect();
         for f in &props.fields {
             if self.door.needed.contains(&f.name) {
                 continue;
@@ -248,8 +309,8 @@ impl<'a> Maker<'a> {
                 // A host that is not Rust writes them beside the props, as it does on an element.
                 let _ = write!(
                     out,
-                    "    props.{field} = field(v, {:?}, \"\")?;\n    if let Json::Object(given) = v {{\n        for (name, value) in given {{\n            if !{names:?}.iter().any(|own| same_name(name, own))\n                && let Some(value) = attribute_value(name, value)\n            {{\n                props.{field}.insert(name.clone(), value);\n            }}\n        }}\n    }}\n",
-                    f.name
+                    "    props.{field} = field(v, {:?}, &At::Name(\"\"))?;\n    if let Json::Object(given) = v {{\n        for (name, value) in given {{\n            if !{names:?}.iter().any(|own| same_name(name, own))\n                && let Some(value) = attribute_value(name, value)\n            {{\n                props.{field}.insert(name.clone(), value);\n            }}\n        }}\n    }}\n",
+                    camel(&f.name)
                 );
                 continue;
             }
@@ -257,29 +318,30 @@ impl<'a> Maker<'a> {
                 let _ = writeln!(
                     out,
                     "    for html in contents(v, slots, {:?})? {{\n        props.{field}.push({} {{ html }});\n    }}",
-                    f.name,
+                    camel(&f.name),
                     self.own_type("markup")
                 );
             } else if self.is_content(f.ty.ty) {
                 let _ = writeln!(
                     out,
                     "    if let Some(html) = content(v, slots, {:?})? {{\n        props.{field}.html = html;\n    }}",
-                    f.name
+                    camel(&f.name)
                 );
             } else {
                 let _ = writeln!(
                     out,
-                    "    if !v.get({:?}).is_null() {{\n        props.{field} = field(v, {:?}, \"\")?;\n    }}",
-                    f.name, f.name
+                    "    if !v.get({:?}).is_null() {{\n        props.{field} = field(v, {:?}, &At::Name(\"\"))?;\n    }}",
+                    camel(&f.name),
+                    camel(&f.name)
                 );
             }
         }
         out.push_str("    Ok(props)\n}\n");
         if props.fields.iter().any(|f| self.is_content(f.ty.ty)) {
-            out.push_str(CONTENT);
+            self.shared.insert(CONTENT);
         }
         if props.fields.iter().any(|f| Self::is_contents(f.ty.ty)) {
-            out.push_str(CONTENTS);
+            self.shared.insert(CONTENTS);
         }
         out
     }
@@ -299,7 +361,7 @@ impl<'a> Maker<'a> {
         } else {
             String::new()
         };
-        let (mut told, mut counts) = (String::new(), "");
+        let mut told = String::new();
         for f in &props.fields {
             let (key, field) = (camel(&f.name), super::ident(&f.name));
             // Content is in the page already, and no rule reads it: only how many there are.
@@ -308,13 +370,14 @@ impl<'a> Maker<'a> {
                     told,
                     "    tell(&mut props, {key:?}, &Count(given.{field}.len()));"
                 );
-                counts = COUNT;
+                self.shared.insert(COUNT);
             } else if !self.is_content(f.ty.ty) {
                 let _ = writeln!(told, "    tell(&mut props, {key:?}, &given.{field});");
             }
         }
+        self.shared.insert(ATTRIBUTE);
         format!(
-            "{DRAW}fn drawn(input: &str) -> Result<String, String> {{\n    let input = Reader::read(input)?;\n    let given = props(&input)?;\n    Ok(match input.get(\"src\") {{\n        Json::Null => {html}(&given),\n        src => page(&given, &String::given(src, \"src\")?),\n    }})\n}}\n\n/// The component, drawn for a page where its rules are at `src`, as this library is when it is\n/// built with its `page` feature for WebAssembly.\npub fn page(given: &{rust}, src: &str) -> String {{\n    let mut props = String::from(\"{{\");\n{told}    props.push('}}');\n    let on_root = format!(\n        \" data-core=\\\"{{NAME}}\\\" data-core-src=\\\"{{}}\\\" data-core-props=\\\"{{}}\\\"\",\n        attribute(src),\n        attribute(&props)\n    );\n    {drawn}(given, {now}&on_root)\n}}\n{ATTRIBUTE}{counts}"
+            "{DRAW}fn drawn(input: &str) -> Result<String, String> {{\n    let input = Reader::read(input)?;\n    let given = props(&input)?;\n    Ok(match input.get(\"src\") {{\n        Json::Null => {html}(&given),\n        src => page(&given, &String::given(src, &At::Name(\"src\"))?),\n    }})\n}}\n\n/// The component, drawn for a page where its rules are at `src`, as this library is when it is\n/// built with its `page` feature for WebAssembly.\npub fn page(given: &{rust}, src: &str) -> String {{\n    let mut props = String::from(\"{{\");\n{told}    props.push('}}');\n    let on_root = [\n        \" data-core=\\\"\",\n        NAME,\n        \"\\\" data-core-src=\\\"\",\n        &attribute(src),\n        \"\\\" data-core-props=\\\"\",\n        &attribute(&props),\n        \"\\\"\",\n    ]\n    .concat();\n    {drawn}(given, {now}&on_root)\n}}\n"
         )
     }
 
@@ -348,7 +411,7 @@ impl<'a> Maker<'a> {
                     // What a person typed can be no number, and that is no mistake of the page's.
                     writeln!(
                         acts,
-                        "        {name:?} => match <{ty} as Given>::held(value, \"value\") {{\n            Ok(held) => {call}(given{now}, {lent}held),\n            Err(_) => return Ok(None),\n        }},",
+                        "        {name:?} => match <{ty} as Given>::held(value, &At::Name(\"value\")) {{\n            Ok(held) => {call}(given{now}, {lent}held),\n            Err(_) => return Ok(None),\n        }},",
                         ty = self.type_of(*ty),
                     )
                 }
@@ -381,7 +444,7 @@ impl<'a> Maker<'a> {
         let (now, next, shown) = if remembers {
             (
                 format!(
-                    "    let now: {state} = match input.get(\"state\") {{\n        Json::Null => {}(&given),\n        v => Given::given(v, \"state\")?,\n    }};\n",
+                    "    let now: {state} = match input.get(\"state\") {{\n        Json::Null => {}(&given),\n        v => Given::given(v, &At::Name(\"state\"))?,\n    }};\n",
                     self.call("start")
                 ),
                 ", &now",
@@ -396,7 +459,7 @@ impl<'a> Maker<'a> {
             String::new()
         };
         let mut out = format!(
-            "{STEP}fn stepped(input: &str) -> Result<String, String> {{\n    let input = Reader::read(input)?;\n    let given = props(&input)?;\n{now}    let action = input.get(\"action\");\n    let answer = match action {{\n        Json::Null => None,\n        _ => act(&String::given(action.get(\"do\"), \"action.do\")?, action.get(\"value\"), &given{next})?,\n    }};\n    let mut heard: Vec<(&str, String)> = Vec::new();\n    if let Some(answer) = &answer {{\n        hear(answer, &mut heard);\n    }}\n    let mut out = String::from(\"{{\\\"view\\\":{{\");\n"
+            "{STEP}fn stepped(input: &str) -> Result<String, String> {{\n    let input = Reader::read(input)?;\n    let given = props(&input)?;\n{now}    let action = input.get(\"action\");\n    let answer = match action {{\n        Json::Null => None,\n        _ => act(&String::given(action.get(\"do\"), &At::Name(\"action.do\"))?, action.get(\"value\"), &given{next})?,\n    }};\n    let mut heard: Vec<(&str, String)> = Vec::new();\n    if let Some(answer) = &answer {{\n        hear(answer, &mut heard);\n    }}\n    let mut out = String::from(\"{{\\\"view\\\":{{\");\n"
         );
         if shown {
             let (at, inside) = (self.call("shown_at"), self.call("inside_at"));
@@ -415,10 +478,10 @@ impl<'a> Maker<'a> {
         }
         let _ = write!(
             out,
-            "{HEARD}\n/// What the action with this name does, or nothing where what it was given is not what it takes.\nfn act(\n    name: &str,\n    value: &Json<'_>,\n    given: &{props}{now_param},\n) -> Result<Option<{answer}>, String> {{\n    Ok(Some(match name {{\n{acts}        _ => return Err(format!(\"{{NAME}} does not know the action {{name:?}}\")),\n    }}))\n}}\n\n/// What the app hears, each with what it is told.\nfn hear(answer: &{answer}, heard: &mut Vec<(&str, String)>) {{\n{heard}}}\n"
+            "{HEARD}\n/// What the action with this name does, or nothing where what it was given is not what it takes.\nfn act(\n    name: &str,\n    value: &Json<'_>,\n    given: &{props}{now_param},\n) -> Result<Option<{answer}>, String> {{\n    Ok(Some(match name {{\n{acts}        _ => return Err([NAME, \" does not know the action `\", name, \"`\"].concat()),\n    }}))\n}}\n\n/// What the app hears, each with what it is told.\nfn hear(answer: &{answer}, heard: &mut Vec<(&str, String)>) {{\n{heard}}}\n"
         );
         if shown {
-            out.push_str(SHOW);
+            self.shared.insert(SHOW);
         }
         Some(out)
     }
@@ -454,6 +517,13 @@ pub fn draw(input: &str) -> String {
 
 "#;
 
+const NO_PART: &str = r#"
+#[cold]
+fn no_part(part: &str) -> String {
+    refused(&["there is no `", part, "` here"].concat())
+}
+"#;
+
 const CONTENT: &str = r#"
 /// What goes in a slot: its place, for the host to fill, or the HTML the host gives as
 /// `{"html": "…"}`, which stands as it is.
@@ -463,13 +533,13 @@ fn content(v: &Json<'_>, slots: &Json<'_>, name: &str) -> Result<Option<String>,
             if let Json::Text(slot) = slot
                 && same_name(slot, name)
             {
-                return Ok(Some(format!("<!--mzizi-slot:{slot}-->")));
+                return Ok(Some(["<!--mzizi-slot:", slot, "-->"].concat()));
             }
         }
     }
     match v.get(name) {
         Json::Null => Ok(None),
-        v => field(v, "html", name).map(Some),
+        v => field(v, "html", &At::Name(name)).map(Some),
     }
 }
 "#;
@@ -479,15 +549,17 @@ const CONTENTS: &str = r#"
 /// or a list of `{"html": "…"}`. One with nothing in it only counts.
 fn contents(v: &Json<'_>, slots: &Json<'_>, name: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
-    while let Some(html) = content(&NULL, slots, &format!("{name}_{}", out.len() + 1))? {
+    while let Some(html) = content(&NULL, slots, &[name, "-", &mz_digits(mz_len(out.len() + 1))].concat())? {
         out.push(html);
     }
     if out.is_empty()
         && let Json::List(items) = v.get(name)
     {
         for (i, item) in items.iter().enumerate() {
-            object(item, &format!("{name}.{i}"))?;
-            out.push(field::<Option<String>>(item, "html", name)?.unwrap_or_default());
+            let at = At::Name(name);
+            let at = At::Item(&at, i);
+            object(item, &at)?;
+            out.push(field::<Option<String>>(item, "html", &at)?.unwrap_or_default());
         }
     }
     Ok(out)

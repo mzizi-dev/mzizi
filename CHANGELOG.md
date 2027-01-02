@@ -17,6 +17,17 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Added — a folder of components is one library (#153)
+
+- **`mz build <folder> --out <dir> --lib`** lowers every `component` in a folder to one Rust library ([RFC-0017](./design/RFC-0017-render.md) §11.1). What they share is in it once, and a page loads one WebAssembly module for all of them: `draw` and `step` take a component's name first, and `PARTS` lists the names. Two files that hold a component of one name are refused.
+
+### Changed — what a page downloads is less than half (#153)
+
+- Built for a page, a component's library is `no_std` with a small allocator, writes numbers and messages without Rust's own formatting, and is built for size. After brotli, `card_deck.mz` went from 19,368 bytes to 8,184 and the ticket card from 33,005 to 15,654. Both as one module are 17,822. It still has no import and no `unsafe` block.
+- A trap in that module is the WebAssembly instruction that stops it, without the line a program would write. Everywhere else a trap is as it was.
+- The ticket card is not drawn again after a tap: its elements stay, and only their values change. A `fn` that changes no element no longer compares them.
+- `mz_door.rs`, which a library has for hosts that are not Rust, has a file beside it for each component.
+
 ### Added — a component remembers, and answers a person (#153)
 
 What 38 of version 5's 96 parts need to change while they are on a page, 37 to answer a tap, and 35 to

@@ -738,3 +738,115 @@ fn a_component_that_answers_is_not_drawn_inside_another() {
     let refused = outer("      knob\n        label = \"x\"\n        style = \"1\"\n      end\n");
     assert!(refused.contains("MZ0708"), "{refused}");
 }
+
+/// A folder of components is one library, where each answers as it does in a library of its own.
+#[test]
+fn a_folder_of_components_is_one_library() {
+    let dir = temp("folder");
+    let (one, two) = (dir.join("One of 2"), dir.join("wrong"));
+    for d in [&one, &two] {
+        std::fs::create_dir_all(d).expect("dir");
+    }
+    let of = root().join("examples/components");
+    for file in [
+        "parts/card_deck.mz",
+        "parts/deck.mz",
+        "parts/icon.mz",
+        "parts/icons.mz",
+        "parts/checkbox.mz",
+        "parts/texts.mz",
+    ] {
+        let to = one.join(Path::new(file).file_name().expect("name"));
+        std::fs::copy(of.join(file), to).expect("copy");
+    }
+    std::fs::write(one.join("tabs.mz"), TABS).expect("write");
+    std::fs::write(one.join("knob.mz"), KNOB).expect("write");
+    let out = build(&one, &dir.join("all"));
+    assert!(out.status.success(), "{}", said(&out));
+    assert!(
+        said(&out).contains("built 5 components of `one_of_2`"),
+        "{}",
+        said(&out)
+    );
+
+    // Nothing is built from a folder with a mistake, and one that two files reach is said once.
+    let empty = build(&two, &dir.join("no"));
+    assert_eq!(empty.status.code(), Some(2), "{}", said(&empty));
+    let badge = |name: &str, class: &str| {
+        let source = format!(
+            "component badge\n  view\n    mark\n      slot = \"badge\"\n      class = \"{class}\"\n    end\n  end\n  contract\n    slot is \"badge\"\n  end\nend component badge\n"
+        );
+        std::fs::write(two.join(name), source).expect("write");
+    };
+    badge("badge.mz", "a");
+    badge("other.mz", "b");
+    let twice = build(&two, &dir.join("no"));
+    assert_eq!(twice.status.code(), Some(1));
+    assert!(
+        said(&twice).contains("two files in") && said(&twice).contains("are `badge`"),
+        "{}",
+        said(&twice)
+    );
+    std::fs::write(
+        two.join("words.mz"),
+        "module words\n  public fn a(): int\n    return \"x\"\n  end fn a\nend module words\n",
+    )
+    .expect("write");
+    for (file, name) in [("one.mz", "one"), ("two.mz", "two")] {
+        let source = format!(
+            "component {name}\n  import words\n  view\n    mark\n      slot = \"{name}\"\n    end\n  end\n  contract\n    slot is \"{name}\"\n  end\nend component {name}\n"
+        );
+        std::fs::write(two.join(file), source).expect("write");
+    }
+    let wrong = said(&build(&two, &dir.join("no")));
+    assert_eq!(wrong.matches("words.mz:").count(), 1, "{wrong}");
+    assert!(
+        wrong.contains("1 project errors") && !dir.join("no").exists(),
+        "{wrong}"
+    );
+
+    if !has_cargo() {
+        return;
+    }
+    let mut deps = String::from("mz-one-of-2 = { path = \"../all\" }\n");
+    for name in ["card_deck", "tabs"] {
+        let out = build(&one.join(format!("{name}.mz")), &dir.join(name));
+        assert!(out.status.success(), "{}", said(&out));
+        let package = name.replace('_', "-");
+        deps.push_str(&format!("mz-{package} = {{ path = \"../{name}\" }}\n"));
+    }
+    let app = dir.join("app");
+    std::fs::create_dir_all(app.join("src")).expect("app");
+    let manifest = format!(
+        "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\n{deps}"
+    );
+    std::fs::write(app.join("Cargo.toml"), manifest).expect("write");
+    std::fs::write(app.join("src/main.rs"), FOLDER).expect("write");
+    let run = Command::new("cargo")
+        .args(["run", "--quiet", "--offline"])
+        .current_dir(&app)
+        .env_remove("CARGO_TARGET_DIR")
+        .output()
+        .expect("cargo runs");
+    assert!(run.status.success(), "{}", said(&run));
+}
+
+const FOLDER: &str = r##"use mz_one_of_2 as all;
+
+fn main() {
+    assert_eq!(all::PARTS, ["card-deck", "checkbox", "icon", "knob", "tabs"]);
+    let deck = r#"{"props":{"label":"Cities","card":[{},{}]},"slots":["card"],"src":"/all.wasm"}"#;
+    assert_eq!(all::draw("card-deck", deck), mz_card_deck::draw(deck));
+    let next = r#"{"props":{"label":"Cities","card":[{},{}]},"action":{"do":"next"}}"#;
+    assert_eq!(all::step("card-deck", next), mz_card_deck::step(next));
+    let tabs = r#"{"props":{"tabs":[{"id":"a","title":"A <b>"},{"id":"b","title":"B"}]}}"#;
+    assert!(all::draw("tabs", tabs).starts_with("{\"html\":\"<"), "{}", all::draw("tabs", tabs));
+    assert_eq!(all::draw("tabs", tabs), mz_tabs::draw(tabs));
+    assert_eq!(all::step("tabs", tabs), mz_tabs::step(tabs));
+    // One that answers nobody has no step, and neither has one that is not there.
+    assert!(all::draw("checkbox", r#"{"props":{"label":"Yes","name":"yes"}}"#).starts_with("{\"html\":\"<"));
+    for (part, said) in [("checkbox", all::step("checkbox", "{}")), ("nope", all::draw("nope", "{}"))] {
+        assert_eq!(said, format!("{{\"error\":\"there is no `{part}` here\"}}"));
+    }
+}
+"##;

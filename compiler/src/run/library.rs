@@ -6,8 +6,7 @@
 //!   else's process, so it panics with the same line and the caller decides. In a WebAssembly
 //!   module that is the module stopping, never the page.
 //! - **It is `no_std` where it can be.** A float's methods and `print` need `std`; whole
-//!   numbers, text, collections, records and options do not. A page's module always has it, for
-//!   its memory.
+//!   numbers, text, collections, records and options do not.
 //! - **Nothing it does not use is emitted for a float**, because a float's text form is the
 //!   largest part of the runtime.
 
@@ -86,6 +85,43 @@ fn mz_trap(at: &MzAt, what: &str) -> ! {
 
 "#;
 
+/// A page's module has nobody to read the line, and the words for it are weight: a trap only stops
+/// it, and the page carries on with the markup it already has.
+const PAGE_TRAP: &str = r#"/// A trap stops the module.
+#[cfg(all(target_arch = "wasm32", feature = "page"))]
+#[cold]
+fn mz_trap(_: &MzAt, _: &str) -> ! {
+    core::arch::wasm32::unreachable()
+}
+
+"#;
+
+/// A whole number's text form, with none of Rust's own formatting: a page downloads what it uses.
+const INT_IMPL: &str = r#"impl MzText for i64 {
+    fn mz_text(&self) -> String {
+        mz_digits(*self)
+    }
+}
+
+/// A whole number, as it is written.
+fn mz_digits(n: i64) -> String {
+    let mut out = String::new();
+    let mut left = n.unsigned_abs();
+    loop {
+        out.insert(0, char::from(b'0' + (left % 10) as u8));
+        left /= 10;
+        if left == 0 {
+            break;
+        }
+    }
+    if n < 0 {
+        out.insert(0, '-');
+    }
+    out
+}
+
+"#;
+
 /// A library's `print`. A closed pipe is the caller's to notice, so the line is dropped.
 const PRINT: &str = r#"/// `print`: one line on standard output.
 fn mz_print<T: MzText>(v: &T) {
@@ -96,12 +132,17 @@ fn mz_print<T: MzText>(v: &T) {
 
 /// The crate root: the runtime, then each module.
 pub(super) fn root(source: &str, name: &str, needs: Needs, mods: &str, page: bool) -> String {
+    let what = if source.ends_with('/') {
+        format!("The components in `{source}`, lowered")
+    } else {
+        format!("`module {name}`, lowered from `{source}`")
+    };
     let mut out = format!(
-        "//! `module {name}`, lowered from `{source}` by `mz` (RFC-0014 §6.7). Do not edit;\n//! regenerate it with `mz build {source} --out <dir> --lib`.\n\n"
+        "//! {what} by `mz` (RFC-0014 §6.7). Do not edit;\n//! regenerate it with `mz build {source} --out <dir> --lib`.\n\n"
     );
     out.push_str(ALLOW.trim_end());
-    // A page's script calls a WebAssembly module by name, and Rust calls an exported name
-    // `unsafe`. There is no `unsafe` block.
+    // A page's script calls a WebAssembly module by name, which Rust calls unsafe, and the
+    // module has a small allocator of its own, which has to be.
     let safe = if page {
         "#![cfg_attr(not(feature = \"page\"), forbid(unsafe_code))]"
     } else {
@@ -110,28 +151,24 @@ pub(super) fn root(source: &str, name: &str, needs: Needs, mods: &str, page: boo
     if needs.std() {
         let _ = write!(out, "\n{safe}\n\n");
     } else {
-        // A page's module takes its memory, and its stop, from `std`.
-        let (no_std, native) = if page {
-            (
-                "#![cfg_attr(not(feature = \"page\"), no_std)]",
-                "#[cfg(not(feature = \"page\"))]\n",
-            )
-        } else {
-            ("#![no_std]", "")
-        };
         // The lowering names collections by their `std` path, and `alloc` has the same ones.
         let _ = write!(
             out,
-            "\n{no_std}\n{safe}\n\n{native}#[macro_use]\nextern crate alloc as std;\n\nuse std::string::{{String, ToString as _}};\nuse std::vec::Vec;\n\n",
+            "\n#![no_std]\n{safe}\n\n#[macro_use]\nextern crate alloc as std;\n\nuse std::string::{{String, ToString as _}};\nuse std::vec::Vec;\n\n",
         );
     }
-    for part in [AT_RUNTIME, TRAP, INT_RUNTIME] {
-        out.push_str(part);
+    out.push_str(AT_RUNTIME);
+    if page {
+        out.push_str(PAGE_TRAP);
+        out.push_str("#[cfg(not(all(target_arch = \"wasm32\", feature = \"page\")))]\n");
     }
+    out.push_str(TRAP);
+    out.push_str(INT_RUNTIME);
     if needs.float {
         out.push_str(TO_INT_RUNTIME);
     }
     out.push_str(TEXT_RUNTIME);
+    out.push_str(INT_IMPL);
     if needs.float {
         out.push_str(FLOAT_IMPL_RUNTIME);
     }
@@ -185,7 +222,7 @@ const PAGE: &str = r#"
 page = []
 
 [profile.release]
-opt-level = "s"
+opt-level = "z"
 lto = true
 codegen-units = 1
 panic = "abort"

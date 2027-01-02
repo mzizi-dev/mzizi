@@ -26,25 +26,61 @@ impl<'a> Json<'a> {
     }
 }
 
-/// Whether a name in JSON is this one of ours: `on_changed` is also `onChanged` and `on-changed`.
+/// Whether a name in JSON is this one of ours: `onChanged` is also `on_changed` and `on-changed`.
 fn same_name(given: &str, own: &str) -> bool {
-    given == own || given == camel(own) || given.replace('-', "_") == own
-}
-
-fn camel(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut up = false;
-    for c in name.chars() {
-        if c == '_' {
-            up = true;
-        } else if up {
-            out.push(c.to_ascii_uppercase());
-            up = false;
-        } else {
-            out.push(c);
+    let (mut given, mut own) = (given.bytes(), own.bytes());
+    loop {
+        match (given.next(), own.next()) {
+            (None, None) => return true,
+            (Some(a), Some(b)) if a == b => {}
+            (Some(b'_' | b'-'), Some(b @ b'A'..=b'Z')) => {
+                if given.next() != Some(b.to_ascii_lowercase()) {
+                    return false;
+                }
+            }
+            (Some(a @ b'A'..=b'Z'), Some(b'_')) => {
+                if own.next() != Some(a.to_ascii_lowercase()) {
+                    return false;
+                }
+            }
+            (Some(b'_' | b'-'), Some(b'_' | b'-')) => {}
+            _ => return false,
         }
     }
-    out
+}
+
+/// Where a value is, to say so in a complaint: `tiers.2.name`.
+enum At<'a> {
+    Name(&'a str),
+    In(&'a At<'a>, &'a str),
+    Item(&'a At<'a>, usize),
+}
+
+impl At<'_> {
+    fn write(&self, out: &mut String) {
+        match self {
+            At::Name(name) => out.push_str(name),
+            At::In(at, name) => {
+                at.write(out);
+                out.push('.');
+                out.push_str(name);
+            }
+            At::Item(at, i) => {
+                at.write(out);
+                out.push('.');
+                out.push_str(&mz_digits(mz_len(*i)));
+            }
+        }
+    }
+
+    /// What is wrong with the value here.
+    #[cold]
+    fn wrong(&self, what: &str) -> String {
+        let mut out = String::new();
+        self.write(&mut out);
+        out.push_str(what);
+        out
+    }
 }
 
 /// How many lists and objects can be inside one another: past it the input is refused.
@@ -66,8 +102,20 @@ impl<'a> Reader<'a> {
         Ok(value)
     }
 
+    #[cold]
     fn wrong(&self, want: &str) -> String {
-        format!("this is not JSON: {want} was expected at byte {}", self.at)
+        let at = mz_digits(mz_len(self.at));
+        ["this is not JSON: ", want, " was expected at byte ", &at].concat()
+    }
+
+    /// What is left to read.
+    fn rest(&self) -> &'a [u8] {
+        self.text.as_bytes().get(self.at..).unwrap_or_default()
+    }
+
+    /// What was read since `from`, which is where a character began.
+    fn since(&self, from: usize) -> &'a str {
+        self.text.get(from..self.at).unwrap_or_default()
     }
 
     fn next(&self) -> Option<u8> {
@@ -87,7 +135,7 @@ impl<'a> Reader<'a> {
     }
 
     fn word(&mut self, word: &str, value: Json<'a>) -> Result<Json<'a>, String> {
-        if self.text.as_bytes()[self.at..].starts_with(word.as_bytes()) {
+        if self.rest().starts_with(word.as_bytes()) {
             self.at += word.len();
             return Ok(value);
         }
@@ -177,7 +225,7 @@ impl<'a> Reader<'a> {
             let _ = self.is(b'-') || self.is(b'+');
             self.digits()?;
         }
-        Ok(Json::Number(&self.text[from..self.at]))
+        Ok(Json::Number(self.since(from)))
     }
 
     fn string(&mut self) -> Result<String, String> {
@@ -188,7 +236,7 @@ impl<'a> Reader<'a> {
             while !matches!(self.next(), None | Some(b'"' | b'\\' | 0..=31)) {
                 self.at += 1;
             }
-            out.push_str(&self.text[from..self.at]);
+            out.push_str(self.since(from));
             match self.next() {
                 Some(b'"') => {
                     self.at += 1;
@@ -215,18 +263,21 @@ impl<'a> Reader<'a> {
     }
 
     fn hex(&mut self) -> Result<u32, String> {
-        let digits = (self.text.as_bytes().get(self.at..self.at + 4))
-            .filter(|d| d.iter().all(u8::is_ascii_hexdigit))
-            .ok_or_else(|| self.wrong("four hexadecimal digits"))?;
-        self.at += 4;
-        Ok((digits.iter()).fold(0, |n, d| n * 16 + char::from(*d).to_digit(16).unwrap_or(0)))
+        let mut out = 0;
+        for _ in 0..4 {
+            let digit = (self.next().and_then(|d| char::from(d).to_digit(16)))
+                .ok_or_else(|| self.wrong("four hexadecimal digits"))?;
+            out = out * 16 + digit;
+            self.at += 1;
+        }
+        Ok(out)
     }
 
     /// The character of a `\u` escape: two of them where it is past the first 65,536. Half of a
     /// pair is no character, and JavaScript can send one, so it reads as the mark for that.
     fn escaped(&mut self) -> Result<char, String> {
         let first = self.hex()?;
-        if (0xD800..0xDC00).contains(&first) && self.text.as_bytes()[self.at..].starts_with(b"\\u") {
+        if (0xD800..0xDC00).contains(&first) && self.rest().starts_with(b"\\u") {
             let back = self.at;
             self.at += 2;
             let second = self.hex()?;
@@ -242,7 +293,7 @@ impl<'a> Reader<'a> {
 
 /// A value of ours, from JSON. `at` is what to call it in a complaint.
 trait Given: Sized {
-    fn given(v: &Json<'_>, at: &str) -> Result<Self, String>;
+    fn given(v: &Json<'_>, at: &At<'_>) -> Result<Self, String>;
 
     /// What stands for it where it is left out, when it can be.
     fn left_out() -> Option<Self> {
@@ -250,7 +301,7 @@ trait Given: Sized {
     }
 
     /// The same from what a control holds, which is text whatever it means.
-    fn held(v: &Json<'_>, at: &str) -> Result<Self, String> {
+    fn held(v: &Json<'_>, at: &At<'_>) -> Result<Self, String> {
         Self::given(v, at)
     }
 }
@@ -261,46 +312,51 @@ trait Told {
 }
 
 /// A field of an object: `null` is the same as leaving it out.
-fn field<T: Given>(v: &Json<'_>, name: &str, at: &str) -> Result<T, String> {
+fn field<T: Given>(v: &Json<'_>, name: &str, at: &At<'_>) -> Result<T, String> {
     let v = v.get(name);
-    let at = if at.is_empty() {
-        camel(name)
-    } else {
-        format!("{at}.{}", camel(name))
+    let at = match at {
+        At::Name("") => At::Name(name),
+        at => At::In(at, name),
     };
     if v.is_null() {
-        return T::left_out().ok_or_else(|| format!("{at} is needed"));
+        return T::left_out().ok_or_else(|| at.wrong(" is needed"));
     }
     T::given(v, &at)
 }
 
-fn object(v: &Json<'_>, at: &str) -> Result<(), String> {
+fn object(v: &Json<'_>, at: &At<'_>) -> Result<(), String> {
     match v {
         Json::Object(_) => Ok(()),
-        _ => Err(format!("{at} is an object")),
+        _ => Err(at.wrong(" is an object")),
     }
 }
 
 /// One of these words, as its place among them.
-fn one_of(v: &Json<'_>, at: &str, words: &[&str]) -> Result<usize, String> {
+fn one_of(v: &Json<'_>, at: &At<'_>, words: &[&str]) -> Result<usize, String> {
     let Json::Text(given) = v else {
-        return Err(format!("{at} is a text"));
+        return Err(at.wrong(" is a text"));
     };
     (words.iter().position(|w| same_name(given, w)))
-        .ok_or_else(|| format!("{at} can't be {given:?}: it is one of {}", words.join(", ")))
+        .ok_or_else(|| {
+            let mut out = at.wrong(" can't be ");
+            quoted(given, &mut out);
+            out.push_str(": it is one of ");
+            out.push_str(&words.join(", "));
+            out
+        })
 }
 
 impl Given for i64 {
-    fn given(v: &Json<'_>, at: &str) -> Result<Self, String> {
+    fn given(v: &Json<'_>, at: &At<'_>) -> Result<Self, String> {
         match v {
-            Json::Number(n) => n.parse().map_err(|_| format!("{at} is a whole number")),
-            _ => Err(format!("{at} is a whole number")),
+            Json::Number(n) => n.parse().map_err(|_| at.wrong(" is a whole number")),
+            _ => Err(at.wrong(" is a whole number")),
         }
     }
 
-    fn held(v: &Json<'_>, at: &str) -> Result<Self, String> {
+    fn held(v: &Json<'_>, at: &At<'_>) -> Result<Self, String> {
         match v {
-            Json::Text(t) => (t.trim().parse()).map_err(|_| format!("{at} is a whole number")),
+            Json::Text(t) => (t.trim().parse()).map_err(|_| at.wrong(" is a whole number")),
             v => Self::given(v, at),
         }
     }
@@ -308,15 +364,15 @@ impl Given for i64 {
 
 impl Told for i64 {
     fn told(&self, out: &mut String) {
-        out.push_str(&self.to_string());
+        out.push_str(&mz_digits(*self));
     }
 }
 
 impl Given for bool {
-    fn given(v: &Json<'_>, at: &str) -> Result<Self, String> {
+    fn given(v: &Json<'_>, at: &At<'_>) -> Result<Self, String> {
         match v {
             Json::Bool(b) => Ok(*b),
-            _ => Err(format!("{at} is true or false")),
+            _ => Err(at.wrong(" is true or false")),
         }
     }
 
@@ -332,14 +388,14 @@ impl Told for bool {
 }
 
 impl Given for String {
-    fn given(v: &Json<'_>, at: &str) -> Result<Self, String> {
+    fn given(v: &Json<'_>, at: &At<'_>) -> Result<Self, String> {
         match v {
             Json::Text(t) => Ok(t.clone()),
-            _ => Err(format!("{at} is a text")),
+            _ => Err(at.wrong(" is a text")),
         }
     }
 
-    fn held(v: &Json<'_>, at: &str) -> Result<Self, String> {
+    fn held(v: &Json<'_>, at: &At<'_>) -> Result<Self, String> {
         match v {
             Json::Number(n) => Ok(String::from(*n)),
             v => Self::given(v, at),
@@ -354,7 +410,7 @@ impl Told for String {
 }
 
 impl<T: Given> Given for Option<T> {
-    fn given(v: &Json<'_>, at: &str) -> Result<Self, String> {
+    fn given(v: &Json<'_>, at: &At<'_>) -> Result<Self, String> {
         if v.is_null() {
             return Ok(None);
         }
@@ -379,7 +435,7 @@ impl<T: Told> Told for Option<T> {
 fn attribute_value(name: &str, v: &Json<'_>) -> Option<String> {
     match v {
         // `aria-expanded="false"` says something; `hidden="false"` would hide it.
-        Json::Bool(b) if name.starts_with("aria-") => Some(b.to_string()),
+        Json::Bool(b) if name.starts_with("aria-") => Some(b.mz_text()),
         Json::Bool(true) => Some(String::new()),
         Json::Number(n) => Some(String::from(*n)),
         Json::Text(t) => Some(t.clone()),
@@ -390,16 +446,16 @@ fn attribute_value(name: &str, v: &Json<'_>) -> Option<String> {
 /// The attributes an app adds: an object, each of its values a text, a number, or whether it is
 /// there. One that is `null` or `false` is not.
 impl Given for std::collections::BTreeMap<String, String> {
-    fn given(v: &Json<'_>, at: &str) -> Result<Self, String> {
+    fn given(v: &Json<'_>, at: &At<'_>) -> Result<Self, String> {
         let Json::Object(fields) = v else {
-            return Err(format!("{at} is an object"));
+            return Err(at.wrong(" is an object"));
         };
         let mut out = Self::new();
         for (name, v) in fields {
             match attribute_value(name, v) {
                 Some(value) => out.insert(name.clone(), value),
                 None if matches!(v, Json::List(_) | Json::Object(_)) => {
-                    return Err(format!("{at}.{name} is a text"));
+                    return Err(At::In(at, name).wrong(" is a text"));
                 }
                 None => continue,
             };
@@ -423,13 +479,15 @@ impl Told for std::collections::BTreeMap<String, String> {
 }
 
 impl<T: Given> Given for Vec<T> {
-    fn given(v: &Json<'_>, at: &str) -> Result<Self, String> {
+    fn given(v: &Json<'_>, at: &At<'_>) -> Result<Self, String> {
         let Json::List(items) = v else {
-            return Err(format!("{at} is a list"));
+            return Err(at.wrong(" is a list"));
         };
-        (items.iter().enumerate())
-            .map(|(i, v)| T::given(v, &format!("{at}.{i}")))
-            .collect()
+        let mut out = Vec::with_capacity(items.len());
+        for (i, v) in items.iter().enumerate() {
+            out.push(T::given(v, &At::Item(at, i))?);
+        }
+        Ok(out)
     }
 
     fn left_out() -> Option<Self> {
@@ -461,7 +519,10 @@ fn quoted(text: &str, out: &mut String) {
             '\r' => out.push_str("\\r"),
             '\t' => out.push_str("\\t"),
             '\u{2028}' | '\u{2029}' | '\0'..='\u{1f}' => {
-                out.push_str(&format!("\\u{:04x}", c as u32));
+                out.push_str("\\u");
+                for place in [12, 8, 4, 0] {
+                    out.extend(char::from_digit((c as u32 >> place) & 15, 16));
+                }
             }
             c => out.push(c),
         }

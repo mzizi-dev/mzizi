@@ -1,10 +1,10 @@
 
 impl Given for f64 {
-    fn given(v: &Json<'_>, at: &str) -> Result<Self, String> {
+    fn given(v: &Json<'_>, at: &At<'_>) -> Result<Self, String> {
         match v {
             Json::Number(n) => (n.parse().ok().filter(|n: &f64| n.is_finite()))
-                .ok_or_else(|| format!("{at} is a number")),
-            _ => Err(format!("{at} is a number")),
+                .ok_or_else(|| at.wrong(" is a number")),
+            _ => Err(at.wrong(" is a number")),
         }
     }
 }

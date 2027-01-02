@@ -1231,12 +1231,12 @@ fn the_ticket_card_is_the_registrys_card() {
     assert!(out.status.success(), "{}", said(&out));
     assert!(said(&out).contains("component `registration_card`"));
     let crate_root = std::fs::read_to_string(dir.join("card/src/lib.rs")).expect("lib.rs");
-    let safe = "#![cfg_attr(not(feature = \"page\"), no_std)]\n#![cfg_attr(not(feature = \"page\"), forbid(unsafe_code))]";
+    let safe = "#![no_std]\n#![cfg_attr(not(feature = \"page\"), forbid(unsafe_code))]";
     assert!(crate_root.contains(safe));
-    // What a page calls it through is safe Rust: only the names it exports are marked.
+    // A page calls it with no `unsafe` block, and none of Rust's own formatting, which would be
+    // a third of what the page downloads.
     let door = std::fs::read_to_string(dir.join("card/src/mz_door.rs")).expect("mz_door.rs");
-    let marked = door.matches("#[unsafe(no_mangle)]").count();
-    assert_eq!((marked, door.matches("unsafe").count()), (3, 3));
+    assert!(!door.contains("unsafe {") && !door.contains("format!"));
     let main = r##"use mz_registration_card::{money::Money, registration as rules, registration_card as card};
 
 fn main() {

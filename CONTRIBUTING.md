@@ -6,7 +6,7 @@ Mzizi is **Phase 0 of a research charter**, and the honest description of what e
 is in the README: a prototype front end. The lexer, the recovering parser, the agent
 diagnostic protocol, the content-addressed IR and nine primitives exist and are tested.
 `mz contract` evaluates a contract block: a component's against its own declarations, and a
-`service`'s by running its examples in process. `mz build` lowers a `service` to a local Rust + axum package; `mz build --lib` lowers a `module` or a `component` to a Rust library, and there is no Workers, WebAssembly or Containers target. There is no runtime
+`service`'s by running its examples in process. `mz build` lowers a `service` to a local Rust + axum package; `mz build --lib` lowers a `module` or a `component` to a Rust library, and there is no Workers or Containers target. There is no runtime
 and no rendering. The Phase 0 benchmark has not run, so **nothing here has been measured against
 the charter's kill criteria** — and [`CHARTER.md`](./CHARTER.md) §4 is explicit that if the
 benchmark does not show a measurable advantage, Phase 1 does not start.

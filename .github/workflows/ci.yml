@@ -258,16 +258,16 @@ jobs:
           target/debug/mz-driver build examples/modules/main.mz --out "$out/second"
           diff -ru "$out/first" "$out/second"
 
-      # RFC-0017 §11: a component that remembers and answers, built as the WebAssembly module a
-      # page loads, and called as a page's script calls it.
+      # RFC-0017 §11: a folder of components, one of which remembers and answers, built as the one
+      # WebAssembly module a page loads, and called as a page's script calls it.
       - name: a component answers as a page's script calls it
         run: |
           set -euo pipefail
           out="$RUNNER_TEMP/mz-page"
           rustup target add wasm32-unknown-unknown
-          target/debug/mz-driver build examples/components/parts/card_deck.mz --out "$out" --lib
+          target/debug/mz-driver build examples/components/parts --out "$out" --lib
           (cd "$out" && cargo rustc --quiet --release --features page --crate-type cdylib --target wasm32-unknown-unknown)
-          node scripts/part-in-a-page.mjs "$out/target/wasm32-unknown-unknown/release/mz_card_deck.wasm"
+          node scripts/part-in-a-page.mjs "$out/target/wasm32-unknown-unknown/release/mz_parts.wasm"
 
       # benchmarks/perf: each program built three ways (lowered by `mz build`, and two
       # hand-written Rust references, overflow unchecked and checked), and all three must

@@ -470,6 +470,37 @@ with `"src"`, the module's address, writes on the first element what a script ne
 (`data-core`, `data-core-src`, `data-core-props`). Props have their names as JavaScript writes them, and a
 prop that is not the component's goes to its `attrs` prop.
 
+**In that module there is no formatting of Rust's.** A component's library without a float or `print` is
+`no_std`, and a page's has a small allocator that gives everything back when `done` is called. A trap there
+stops the module without words, and the page carries on with the markup it has.
+
+### 11.1 A folder of components
+
+```sh
+mz build parts --out parts-lib --lib
+```
+
+lowers every `component` of one folder to one library, called what the folder is called (`mz-parts`). Each
+module is in it once, however many components import it, and so is what reads and writes JSON, so a page
+that has several of them loads one module instead of one for each. Everything of a single component's library is there under
+the component's own module, `mz_door::card_deck` too. What a host calls takes the component's name first:
+
+| Call                | Gives                                                              |
+| ------------------- | ------------------------------------------------------------------ |
+| `PARTS`             | the names, as `data-core` has them: `"card-deck"`                  |
+| `draw(part, input)` | `draw` of that component                                           |
+| `step(part, input)` | `step` of that component, and an error for one that answers nobody |
+
+Only what answers a person is in the WebAssembly module, since nothing there calls the rest. A `module` in the
+folder that no component imports is left out, and a `program` is too. Two files that hold a component of the
+same name are refused.
+
+| After brotli, 2027-01-02, Rust 1.100 | Bytes  |
+| ------------------------------------ | ------ |
+| `card_deck.mz`                       | 8,184  |
+| `registration_card.mz`               | 15,654 |
+| both, as one module                  | 17,822 |
+
 **Compared with the registry, on 2027-01-02 and not kept here:** thirteen parts written in Mzizi drew what
 their Rust versions draw, 400 random sets of props each, but for what ties a part to its script and three
 differences that are known (the ticket card's total is there from the start, its hidden buttons start

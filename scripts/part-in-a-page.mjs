@@ -2,7 +2,7 @@
 // script does (RFC-0017 §11): room from `alloc`, the component's name and the input after each
 // other, `step`, an answer that starts with its length, `done`.
 //
-//   node scripts/part-in-a-page.mjs <the .wasm of examples/components/parts/card_deck.mz>
+//   node scripts/part-in-a-page.mjs <the .wasm of examples/components/parts>
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 
