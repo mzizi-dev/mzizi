@@ -18,7 +18,6 @@ use crate::program::{Program, RecordDecl};
 const RUNTIME: &str = include_str!("door/runtime.rs");
 const FLOAT: &str = include_str!("door/float.rs");
 const PAGE: &str = include_str!("door/page.rs");
-const MEMORY: &str = include_str!("door/memory.rs");
 
 /// The generated file, in the library's `src`.
 pub(super) const FILE: &str = "mz_door";
@@ -35,8 +34,7 @@ pub struct Door {
     pub reshapes: bool,
 }
 
-/// What the library's root says of the door: its functions, and that only the WebAssembly face
-/// has a line of `unsafe`.
+/// What the library's root says of the door: its functions, and whether a page can call it.
 pub(super) struct Made {
     pub(super) code: String,
     pub(super) exports: &'static str,
@@ -61,7 +59,6 @@ pub(super) fn door<'a>(
     own: &'a Program,
     modules: impl Iterator<Item = &'a Program>,
     door: &'a Door,
-    no_std: impl FnOnce(&str) -> bool,
 ) -> Option<Made> {
     let mut m = Maker {
         modules: modules.map(|p| (p.name.as_str(), p)).collect(),
@@ -95,9 +92,6 @@ pub(super) fn door<'a>(
             "\n/// What a page calls the component.\nconst NAME: &str = {name:?};\n"
         );
         out.push_str(PAGE);
-        if no_std(&out) {
-            out.push_str(MEMORY);
-        }
     }
     Some(Made {
         code: out,

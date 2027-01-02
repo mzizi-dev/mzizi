@@ -206,11 +206,7 @@ pub fn lower_library(project: &Project) -> Result<Package, ProjectLowerError> {
     let source = component.map_or(&entry.file, |c| &c.file);
     let door = component.zip(entry.body.as_ref()).and_then(|(c, own)| {
         let modules = parsed.files.iter().filter_map(|f| f.body.as_ref());
-        let no_std = |door: &str| {
-            let files = files.iter().map(|(_, text)| text.as_str());
-            !library::Needs::of(files.chain([door])).std()
-        };
-        door::door(own, modules, &c.door, no_std)
+        door::door(own, modules, &c.door)
     });
     let answers = door.as_ref().is_some_and(|d| d.answers);
     if let Some(door) = door {

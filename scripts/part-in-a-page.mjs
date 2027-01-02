@@ -51,4 +51,23 @@ assert.equal(memory.buffer.byteLength, before);
 assert.ok(ask({ props, state, action: { do: "erase" } }).error);
 assert.ok(ask({ props: {} }).error);
 assert.equal(ask({ props }).view.v.at(-1), "1 of 3");
+
+// It reads only the room it gave, as long as it was asked for, and once.
+for (const call of [
+  () => step(alloc(4) + 8, 4, 0),
+  () => step(alloc(4), 4096, 0),
+  () => {
+    const at = alloc(4);
+    step(at, 4, 0);
+    return step(at, 4, 0);
+  },
+]) {
+  const answer = call();
+  const said = new DataView(memory.buffer).getUint32(answer, true);
+  assert.match(
+    new TextDecoder().decode(new Uint8Array(memory.buffer, answer + 4, said)),
+    /not the room/,
+  );
+  done();
+}
 console.log("card_deck answered 3,000 taps as WebAssembly");

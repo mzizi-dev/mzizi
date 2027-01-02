@@ -6,7 +6,8 @@
 //!   else's process, so it panics with the same line and the caller decides. In a WebAssembly
 //!   module that is the module stopping, never the page.
 //! - **It is `no_std` where it can be.** A float's methods and `print` need `std`; whole
-//!   numbers, text, collections, records and options do not.
+//!   numbers, text, collections, records and options do not. A page's module always has it, for
+//!   its memory.
 //! - **Nothing it does not use is emitted for a float**, because a float's text form is the
 //!   largest part of the runtime.
 
@@ -99,7 +100,8 @@ pub(super) fn root(source: &str, name: &str, needs: Needs, mods: &str, page: boo
         "//! `module {name}`, lowered from `{source}` by `mz` (RFC-0014 §6.7). Do not edit;\n//! regenerate it with `mz build {source} --out <dir> --lib`.\n\n"
     );
     out.push_str(ALLOW.trim_end());
-    // A page's script calls a WebAssembly module through memory, which Rust calls unsafe.
+    // A page's script calls a WebAssembly module by name, and Rust calls an exported name
+    // `unsafe`. There is no `unsafe` block.
     let safe = if page {
         "#![cfg_attr(not(feature = \"page\"), forbid(unsafe_code))]"
     } else {
@@ -108,10 +110,19 @@ pub(super) fn root(source: &str, name: &str, needs: Needs, mods: &str, page: boo
     if needs.std() {
         let _ = write!(out, "\n{safe}\n\n");
     } else {
+        // A page's module takes its memory, and its stop, from `std`.
+        let (no_std, native) = if page {
+            (
+                "#![cfg_attr(not(feature = \"page\"), no_std)]",
+                "#[cfg(not(feature = \"page\"))]\n",
+            )
+        } else {
+            ("#![no_std]", "")
+        };
         // The lowering names collections by their `std` path, and `alloc` has the same ones.
         let _ = write!(
             out,
-            "\n#![no_std]\n{safe}\n\n#[macro_use]\nextern crate alloc as std;\n\nuse std::string::{{String, ToString as _}};\nuse std::vec::Vec;\n\n",
+            "\n{no_std}\n{safe}\n\n{native}#[macro_use]\nextern crate alloc as std;\n\nuse std::string::{{String, ToString as _}};\nuse std::vec::Vec;\n\n",
         );
     }
     for part in [AT_RUNTIME, TRAP, INT_RUNTIME] {

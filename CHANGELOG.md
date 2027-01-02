@@ -23,7 +23,7 @@ What 38 of version 5's 96 parts need to change while they are on a page, 37 to a
 take what an app adds ([RFC-0017](./design/RFC-0017-render.md) §4, §11).
 
 - **`state open: int = 0`**, **`let next: int = open + 1`** and **`fn`**, each with a program's expressions and statements, in a component. `tap`, `change`, `input`, `submit`, `swipe` and `ready` wire an element to a `fn` or to an event. A `fn` may take what its control holds and may call another.
-- **`mz build --lib`** writes a Rust function for each `fn`, `start`, `html_at` and `shown_at`, and, for a page, `draw` and `step`, which take and give JSON. With the feature `page` the library is a WebAssembly module with no import. The page sets the values that changed and draws elements again only where they come and go.
+- **`mz build --lib`** writes a Rust function for each `fn`, `start`, `html_at` and `shown_at`, and, for a page, `draw` and `step`, which take and give JSON. With the feature `page` the library is a WebAssembly module with no import and no `unsafe` block. The page sets the values that changed and draws elements again only where they come and go.
 - **`prop more: attrs`** is what an app adds to one element, from a list a component can make shorter or longer, and never an `onclick`, a `style` or what the page's script reads (U3).
 - **In a view:** `for each c in cards at i` gives the place of each; a `let` at the start of a loop is worked out for each item; `when a is b` compares texts, numbers and enums, and `when v in list` asks a list; `list(content)` is as much content as the app has.
 - **29 element words** (`dialog`, `details`, `select`, `textarea`, `progress`, `table`, `navigation`, `circle`, …) and the names their attributes have (U14).

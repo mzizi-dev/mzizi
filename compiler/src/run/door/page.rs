@@ -1,4 +1,3 @@
-
 /// What a page's script calls: this library as a WebAssembly module.
 ///
 /// The page asks for room with `alloc`, writes the name of the part and its input there, one
@@ -6,61 +5,50 @@
 /// says that it was read.
 #[cfg(all(target_arch = "wasm32", feature = "page"))]
 mod module {
-    use std::boxed::Box;
+    use core::cell::RefCell;
     use std::vec::Vec;
 
-    /// The answer the page is reading: where it is, and how long.
-    static ANSWER: [core::sync::atomic::AtomicUsize; 2] = [
-        core::sync::atomic::AtomicUsize::new(0),
-        core::sync::atomic::AtomicUsize::new(0),
-    ];
-    use core::sync::atomic::Ordering::Relaxed;
-
-    fn boxed(len: usize) -> Box<[u8]> {
-        let mut room = Vec::with_capacity(len);
-        room.resize(len, 0);
-        room.into_boxed_slice()
+    std::thread_local! {
+        /// The room the page writes in, until `step` takes it.
+        static GIVEN: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+        /// The answer the page is reading, until `done`.
+        static ANSWER: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
     }
 
-    /// Room for `len` bytes.
+    /// Room for `len` bytes. Room that was given before and not used is gone.
     #[unsafe(no_mangle)]
     pub extern "C" fn alloc(len: usize) -> *mut u8 {
-        Box::into_raw(boxed(len)).cast()
+        GIVEN.with_borrow_mut(|room| {
+            *room = std::vec![0; len];
+            room.as_mut_ptr()
+        })
     }
 
     /// One step. The name of the part is the first `part` bytes at `at`, and its input the rest.
-    ///
-    /// # Safety
-    ///
-    /// `at` came from [`alloc`] with this length, was filled, and is given once.
+    /// `at` and `len` are what `alloc` gave and was asked for, and nothing else is read.
     #[unsafe(no_mangle)]
-    pub unsafe extern "C" fn step(at: *mut u8, len: usize, part: usize) -> *const u8 {
-        // SAFETY: the page promises that it is ours, this long, and given once.
-        let given = unsafe { Box::from_raw(core::ptr::slice_from_raw_parts_mut(at, len)) };
-        let (name, input) = given.split_at(part.min(len));
+    pub extern "C" fn step(at: *const u8, len: usize, part: usize) -> *const u8 {
+        let given = GIVEN.take();
+        let (name, input) = given.split_at(part.min(given.len()));
         let text = |bytes| core::str::from_utf8(bytes).unwrap_or_default();
-        let answer = if text(name) == super::NAME {
+        let answer = if given.as_ptr() != at || given.len() != len {
+            super::refused("this is not the room that was given")
+        } else if text(name) == super::NAME {
             super::step(text(input))
         } else {
             super::refused("this module has the rules of another part")
         };
-        let mut out = Vec::with_capacity(answer.len() + 4);
-        out.extend_from_slice(&(answer.len() as u32).to_le_bytes());
-        out.extend_from_slice(answer.as_bytes());
-        done();
-        let out = Box::into_raw(out.into_boxed_slice());
-        ANSWER[0].store(out.cast::<u8>() as usize, Relaxed);
-        ANSWER[1].store(answer.len() + 4, Relaxed);
-        out.cast()
+        ANSWER.with_borrow_mut(|out| {
+            *out = Vec::with_capacity(answer.len() + 4);
+            out.extend_from_slice(&(answer.len() as u32).to_le_bytes());
+            out.extend_from_slice(answer.as_bytes());
+            out.as_ptr()
+        })
     }
 
     /// The answer was read.
     #[unsafe(no_mangle)]
     pub extern "C" fn done() {
-        let (at, len) = (ANSWER[0].swap(0, Relaxed), ANSWER[1].load(Relaxed));
-        if at != 0 {
-            // SAFETY: `step` left it here, and it is taken once.
-            drop(unsafe { Box::from_raw(core::ptr::slice_from_raw_parts_mut(at as *mut u8, len)) });
-        }
+        ANSWER.take();
     }
 }
