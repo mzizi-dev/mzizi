@@ -43,7 +43,7 @@ mod manifest;
 mod project;
 mod records;
 pub use door::Door;
-pub use project::{ProjectLowerError, lower_library, lower_project};
+pub use project::{ProjectLowerError, lower_folder, lower_library, lower_project};
 
 /// The generated package, as `(relative path, contents)` pairs.
 #[derive(Debug, PartialEq)]
@@ -217,7 +217,10 @@ trait MzText {
     }
 }
 
-impl MzText for i64 {
+"#;
+
+/// A program's text form of an int.
+const INT_IMPL_RUNTIME: &str = r#"impl MzText for i64 {
     fn mz_text(&self) -> String {
         self.to_string()
     }
@@ -237,7 +240,7 @@ const FLOAT_IMPL_RUNTIME: &str = r#"impl MzText for f64 {
 /// The text forms of a bool and of text.
 const TEXT_IMPLS_RUNTIME: &str = r#"impl MzText for bool {
     fn mz_text(&self) -> String {
-        self.to_string()
+        String::from(if *self { "true" } else { "false" })
     }
 }
 
@@ -291,6 +294,7 @@ fn program_runtime() -> String {
         INT_RUNTIME,
         TO_INT_RUNTIME,
         TEXT_RUNTIME,
+        INT_IMPL_RUNTIME,
         FLOAT_IMPL_RUNTIME,
         TEXT_IMPLS_RUNTIME,
         PRINT_RUNTIME,

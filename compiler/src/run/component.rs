@@ -796,10 +796,15 @@ impl<'a> Writer<'a> {
                         self.line("else");
                     }
                     self.depth += 1;
-                    let mark = if reshapes { mark } else { "" };
-                    self.line(format!("{shape} = \"{{{shape}}}{mark}\""));
+                    if reshapes {
+                        self.line(format!("{shape} = \"{{{shape}}}{mark}\""));
+                    }
+                    let lines = self.out.len();
                     for child in children {
                         self.show(child)?;
+                    }
+                    if !reshapes && self.out.len() == lines {
+                        self.line(format!("{shape} = {shape}"));
                     }
                     self.depth -= 1;
                 }
@@ -821,8 +826,9 @@ impl<'a> Writer<'a> {
                 for line in place {
                     self.line(line);
                 }
-                let mark = if reshapes { "," } else { "" };
-                self.line(format!("{shape} = \"{{{shape}}}{mark}\""));
+                if reshapes {
+                    self.line(format!("{shape} = \"{{{shape}}},\""));
+                }
                 let outer = self.enter(el);
                 self.bindings.push((each.value.clone(), *item));
                 let bare = self.work_out(el)?;
@@ -835,7 +841,9 @@ impl<'a> Writer<'a> {
                 self.at = el.span;
                 self.depth -= 1;
                 self.line("end");
-                self.line(format!("{shape} = \"{{{shape}}};\""));
+                if self.live.reshapes(el) {
+                    self.line(format!("{shape} = \"{{{shape}}};\""));
+                }
             }
             _ if reshapes => {
                 // A component inside this one is drawn again whole when what it is given changes.

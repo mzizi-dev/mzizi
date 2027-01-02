@@ -24,6 +24,8 @@ pub enum ProjectLowerError {
     NoModule,
     /// A declaration is missing from the lowerer's checked environment.
     MissingDeclaration,
+    /// Two files of one folder are called this, and a library has one of each name.
+    TwoCalled(String),
 }
 
 type RustNames = BTreeMap<String, (String, BTreeMap<String, String>)>;
@@ -178,59 +180,100 @@ fn module_file(
 /// is `pub`. Without a float and without `print` the crate is `no_std`, so a WebAssembly
 /// module or a phone app carries only the rules.
 pub fn lower_library(project: &Project) -> Result<Package, ProjectLowerError> {
-    let parsed = checked(project)?;
-    let entry = parsed.files.first().ok_or(ProjectLowerError::NoProgram)?;
-    if entry.kind != FileKind::Module {
-        return Err(ProjectLowerError::NoModule);
+    library_of(&[project], None)
+}
+
+/// Check and lower the components of a folder to one library, called `name`: what they share is
+/// in it once, and so is the module a page loads (RFC-0017 §11.1).
+pub fn lower_folder(projects: &[&Project], name: &str) -> Result<Package, ProjectLowerError> {
+    library_of(projects, Some(name))
+}
+
+fn library_of(projects: &[&Project], folder: Option<&str>) -> Result<Package, ProjectLowerError> {
+    let mut parsed = Vec::with_capacity(projects.len());
+    for project in projects {
+        parsed.push(checked(project)?);
     }
-    let name = entry
-        .body
-        .as_ref()
-        .ok_or(ProjectLowerError::MissingDeclaration)?
-        .name
-        .clone();
-    let catalog = rust_names(&parsed);
     let mut mods = String::new();
-    let mut files = Vec::new();
-    for file in &parsed.files {
-        files.push(module_file(
-            &parsed,
-            file,
-            &catalog,
-            &project.components,
-            "pub ",
-            &mut mods,
-        )?);
+    let mut files: Vec<(String, String)> = Vec::new();
+    let mut parts = Vec::new();
+    let (mut name, mut source) = (String::new(), String::new());
+    for (project, parsed) in projects.iter().zip(&parsed) {
+        let entry = parsed.files.first().ok_or(ProjectLowerError::NoProgram)?;
+        if entry.kind != FileKind::Module {
+            return Err(ProjectLowerError::NoModule);
+        }
+        let own = entry
+            .body
+            .as_ref()
+            .ok_or(ProjectLowerError::MissingDeclaration)?;
+        let catalog = rust_names(parsed);
+        for file in &parsed.files {
+            let mut line = String::new();
+            let made = module_file(
+                parsed,
+                file,
+                &catalog,
+                &project.components,
+                "pub ",
+                &mut line,
+            )?;
+            // What two components of a folder import is one file, lowered the same.
+            match files.iter().find(|(path, _)| *path == made.0) {
+                Some((_, text)) if *text == made.1 => {}
+                Some(_) => {
+                    let name = made.0.trim_start_matches("src/").trim_end_matches(".rs");
+                    return Err(ProjectLowerError::TwoCalled(name.to_owned()));
+                }
+                None => {
+                    files.push(made);
+                    mods.push_str(&line);
+                }
+            }
+        }
+        let component = project.components.get(&entry.file);
+        if let Some(c) = component {
+            parts.push(door::Part {
+                module: own,
+                door: &c.door,
+            });
+        }
+        name.clone_from(&own.name);
+        source = component.map_or(&entry.file, |c| &c.file).clone();
     }
-    let component = project.components.get(&entry.file);
-    let source = component.map_or(&entry.file, |c| &c.file);
-    let door = component.zip(entry.body.as_ref()).and_then(|(c, own)| {
-        let modules = parsed.files.iter().filter_map(|f| f.body.as_ref());
-        door::door(own, modules, &c.door)
-    });
+    if let Some(folder) = folder {
+        (name, source) = (folder.to_string(), format!("{folder}/"));
+    }
+    let modules = (parsed.iter().flat_map(|p| &p.files)).filter_map(|f| f.body.as_ref());
+    let no_std = |door: &str| {
+        let files = files.iter().map(|(_, text)| text.as_str());
+        !library::Needs::of(files.chain([door])).std()
+    };
+    let door = door::door(&parts, modules, folder.is_some(), no_std);
     let answers = door.as_ref().is_some_and(|d| d.answers);
     if let Some(door) = door {
         let _ = write!(
             mods,
-            "\nmod {name};\npub use {name}::{};\n",
+            "\n{}mod {name};\npub use {name}::{};\n",
+            if folder.is_some() { "pub " } else { "" },
             door.exports,
             name = door::FILE
         );
-        files.push((format!("src/{}.rs", door::FILE), door.code));
+        files.extend(door.files);
     }
     let needs = library::Needs::of(files.iter().map(|(_, text)| text.as_str()));
     files.insert(
         0,
         (
             "src/lib.rs".to_owned(),
-            library::root(source, &name, needs, &mods, answers),
+            library::root(&source, &name, needs, &mods, answers),
         ),
     );
     files.insert(
         0,
         (
             "Cargo.toml".to_owned(),
-            library::cargo_manifest(&name, source, answers),
+            library::cargo_manifest(&name, &source, answers),
         ),
     );
     let manifest = super::manifest::render(&files);

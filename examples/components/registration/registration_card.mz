@@ -47,6 +47,9 @@ component registration_card
   state kept: registration.choice = registration.start(given, selected, quantity)
   state said: text = ""
 
+  ## What the person finds. The tickets, their words and their prices stay as they are here, so a
+  ## page never has to draw the card again: a choice only changes values.
+  let first: registration.screen = registration.shown(given, registration.start(given, selected, quantity))
   let now: registration.screen = registration.shown(given, kept)
   let amount: text = when now.total is none
     ""
@@ -129,7 +132,7 @@ component registration_card
           text = problem
         end
       end
-      when now.empty is none
+      when first.empty is none
         group
           slot = "registration-tiers"
           disabled = now.still
@@ -137,8 +140,9 @@ component registration_card
             slot = "registration-legend"
             text = tickets_label
           end
-          for each tier in now.tiers
+          for each tier in first.tiers
             key = tier.id
+            let chosen: bool = kept.tier is not none and kept.tier is tier.id
             caption
               slot = "registration-tier"
               entry
@@ -146,7 +150,7 @@ component registration_card
                 name = "tier"
                 value = tier.id
                 required = true
-                checked = tier.chosen
+                checked = chosen
                 disabled = tier.closed
                 change = choose
               end
@@ -266,7 +270,7 @@ component registration_card
       else
         paragraph
           slot = "registration-none"
-          text = now.empty
+          text = first.empty
         end
       end
       button

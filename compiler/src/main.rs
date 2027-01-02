@@ -86,7 +86,9 @@ fn main() -> ExitCode {
         }
     };
     if command == "build" && out.is_none() {
-        eprintln!("usage: mz build <file.mz> --out <dir> [--lib]");
+        eprintln!(
+            "usage: mz build <file.mz> --out <dir> [--lib], or a folder of components with --lib"
+        );
         return ExitCode::from(2);
     }
     if lib && command != "build" {
@@ -100,7 +102,12 @@ fn main() -> ExitCode {
         if matches!(command, "check" | "contract") {
             return many(command, path, agent);
         }
-        eprintln!("mz: `{command}` takes one file; only `check` and `contract` take a directory");
+        if let (true, Some(dir)) = (lib, out.as_deref()) {
+            return project::library_command(path, dir);
+        }
+        eprintln!(
+            "mz: `{command}` takes one file; only `check`, `contract` and `build --lib` take a directory"
+        );
         return ExitCode::from(2);
     }
 
