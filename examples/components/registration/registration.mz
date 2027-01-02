@@ -177,6 +177,20 @@ module registration
     return told(p, c, start(p, c.tier, number))
   end fn set_number
 
+  ## The number somebody typed. What is not a number asks for the fewest, and one too long to
+  ## hold asks for the most.
+  public fn typed(words: text): int
+    let digits = words.trim()
+    when digits is "" or not digits.chars().all(is_digit)
+      return 0
+    end
+    return digits.parse_int() otherwise 9223372036854775807
+  end fn typed
+
+  fn is_digit(c: text): bool
+    return "0123456789".contains(c)
+  end fn is_digit
+
   ## One more, or one fewer with -1.
   public fn step_by(p: props, kept: choice, change: int): outcome
     let c = start(p, kept.tier, kept.quantity)

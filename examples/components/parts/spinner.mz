@@ -1,0 +1,36 @@
+## Something is on its way.
+component spinner
+  import icon
+  enum spinner_size
+    sm
+    default
+    lg
+  end
+  prop label: text = "Loading"
+  prop show_label: bool = false
+  prop size: spinner_size = default
+  prop decorative: bool = false
+  view
+    mark
+      slot = "spinner"
+      size = size
+      aria_hidden = "true" when decorative
+      role = none when decorative else "status"
+      icon
+        name = "loader"
+      end
+      when not decorative
+        mark
+          slot = "spinner-label"
+          data_hidden = none when show_label else ""
+          text = label
+        end
+      end
+    end
+  end
+  contract
+    slot is "spinner"
+    label is "Loading"
+    uses icon
+  end
+end component spinner

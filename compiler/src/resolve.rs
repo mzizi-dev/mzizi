@@ -21,7 +21,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
-use crate::ast::{Attr, Component, Element, EnumDecl, PropDecl, TypeExpr, TypeKind};
+use crate::ast::{Attr, Component, EXTRA, Element, EnumDecl, PropDecl, TypeExpr, TypeKind, Worked};
 use crate::diagnostic::{Confidence, Diagnostic, Severity, Span};
 
 /// A resolved type (RFC-0008 §1).
@@ -37,6 +37,9 @@ pub enum Ty {
     Text,
     /// `content`: markup the caller drew, which a view places by the prop's name alone.
     Content,
+    /// `attrs`: the attributes an app adds, which a view places in an element by the prop's name
+    /// alone.
+    Attrs,
     /// A declared enum, or an imported module's: `registration.news`.
     Enum(String),
     /// A declared record, or an imported module's.
@@ -65,6 +68,7 @@ impl fmt::Display for Ty {
             Ty::Float => f.write_str("float"),
             Ty::Text => f.write_str("text"),
             Ty::Content => f.write_str("content"),
+            Ty::Attrs => f.write_str("attrs"),
             Ty::Enum(name) | Ty::Record(name) | Ty::Other(name) => f.write_str(name),
             Ty::List(t) => write!(f, "list({t})"),
             Ty::Option(t) => write!(f, "option({t})"),
@@ -86,7 +90,7 @@ impl Ty {
     }
 }
 
-const BUILTINS: &[&str] = &["bool", "int", "float", "text", "content"];
+const BUILTINS: &[&str] = &["bool", "int", "float", "text", "content", "attrs"];
 const CONSTRUCTORS: &[&str] = &["list", "option", "event"];
 
 /// Type names other languages use for Mzizi's built-ins. Each maps to exactly one Mzizi
@@ -163,12 +167,21 @@ impl Part {
             .collect()
     }
 
+    /// The `attrs` prop that takes an attribute which is no prop, and the attribute's name there:
+    /// `aria_label = "Close"` on a part with `prop more: attrs` adds `aria-label`.
+    pub fn extra(&self, attr: &str) -> Option<(&PropDecl, String)> {
+        let (prop, _) = self.props.iter().find(|(_, ty)| *ty == Ty::Attrs)?;
+        let name = crate::render::markup_attr(attr)?;
+        let takes = crate::extra::takes(&crate::extra::allowed(prop), &name);
+        takes.then_some((prop, name))
+    }
+
     /// Whether a caller must give this prop.
     fn requires(prop: &PropDecl, ty: &Ty) -> bool {
         prop.default.is_none()
             && !matches!(
                 ty,
-                Ty::Option(_) | Ty::List(_) | Ty::Content | Ty::Event(_) | Ty::Unknown
+                Ty::Option(_) | Ty::List(_) | Ty::Content | Ty::Attrs | Ty::Event(_) | Ty::Unknown
             )
     }
 }
@@ -292,6 +305,11 @@ pub fn resolve(component: &Component, file: &str) -> Vec<Diagnostic> {
     diags
 }
 
+/// The type a `let` in a `for each` is written with.
+pub(crate) fn type_of(component: &Component, imported: &Imported, ty: &TypeExpr) -> Ty {
+    Resolver::new(component, "", imported).ty_of(ty, TyCtx::Prop)
+}
+
 /// The types [`resolve_with`] gave every record field, column and prop.
 pub fn tables(component: &Component, imported: &Imported) -> Tables {
     let mut r = Resolver::new(component, "", imported);
@@ -314,6 +332,7 @@ pub fn resolve_with(component: &Component, file: &str, imported: &Imported) -> V
                 && let Some(each) = el.attrs.first().filter(|a| a.name == "each")
             {
                 out.insert(each.value.clone());
+                out.extend(el.lets.iter().map(|l| l.name.clone()));
             }
             collect(&el.children, out);
             if let Some(e) = &el.else_children {
@@ -329,11 +348,14 @@ pub fn resolve_with(component: &Component, file: &str, imported: &Imported) -> V
     r.record_cycles();
     r.enum_columns();
     r.prop_types();
+    r.handlers();
     if let Some(view) = &component.view {
         let scope = Scope::default();
         for el in view {
             r.element(el, &scope);
         }
+        r.live(view);
+        r.placed(view);
     }
     r.emits();
     r.diags
@@ -373,6 +395,8 @@ struct Resolver<'a> {
     /// Every `for each` binding anywhere in the view, so a binding used outside its block
     /// is reported as that, not mistaken for another component's enum.
     all_bindings: BTreeSet<String>,
+    /// The line that places what the app adds, once there is one.
+    added: Option<u32>,
 }
 
 impl<'a> Resolver<'a> {
@@ -385,6 +409,7 @@ impl<'a> Resolver<'a> {
             records: imported.records.clone(),
             columns: BTreeMap::new(),
             props: BTreeMap::new(),
+            added: None,
             all_bindings: BTreeSet::new(),
         }
     }
@@ -467,6 +492,21 @@ impl<'a> Resolver<'a> {
             }
         }
         let mut props = BTreeSet::new();
+        self.named_once();
+        let mut extras = c_extras(self.c);
+        if let Some(second) = extras.nth(1) {
+            self.err(
+                "MZ0720",
+                second.span,
+                "what an app adds goes on one element, so one prop is `attrs` — delete one"
+                    .to_string(),
+            );
+        }
+        for (word, span) in self.c.props.iter().flat_map(|p| &p.allow) {
+            if let Some(say) = crate::extra::refused(word) {
+                self.err("MZ0720", *span, say);
+            }
+        }
         for p in &self.c.props {
             if !props.insert(p.name.clone()) {
                 self.err(
@@ -481,6 +521,30 @@ impl<'a> Resolver<'a> {
                     p.span,
                     format!("`prop {}: content` has the name of a component this one imports, and a line can place only one of them — call the prop something else", p.name),
                 );
+            }
+        }
+    }
+
+    /// A prop, a state, a `let` and a `fn` are read by name in one place, so no two share one.
+    fn named_once(&mut self) {
+        let c = self.c;
+        let props = c.props.iter().map(|p| ("prop", &p.name, p.span));
+        let states = c.states.iter().map(|s| ("state", &s.name, s.span));
+        let lets = c.lets.iter().map(|l| ("let", &l.name, l.span));
+        let fns = c.handlers.iter().map(|h| ("fn", &h.name, h.span));
+        let mut seen: BTreeMap<&String, &str> = BTreeMap::new();
+        for (word, name, span) in props.chain(states).chain(lets).chain(fns) {
+            match seen.get(name) {
+                // Two props of one name are reported with the props.
+                Some(first) if (*first, word) != ("prop", "prop") => self.err(
+                    "MZ0719",
+                    span,
+                    format!("`{word} {name}` has the name of a `{first}` of this component — call it something else"),
+                ),
+                Some(_) => {}
+                None => {
+                    seen.insert(name, word);
+                }
             }
         }
     }
@@ -658,7 +722,11 @@ impl<'a> Resolver<'a> {
             }
             TypeKind::Apply(ctor, arg) => match ctor.as_str() {
                 "list" => {
-                    let inner = self.ty_of(arg, TyCtx::Element);
+                    // Content is a prop's, one or several: a view places each.
+                    let inner = match (ctx, **arg == "content") {
+                        (TyCtx::Prop, true) => Ty::Content,
+                        _ => self.ty_of(arg, TyCtx::Element),
+                    };
                     Ty::List(Box::new(inner))
                 }
                 "option" => self.option_ty(t, arg),
@@ -705,11 +773,17 @@ impl<'a> Resolver<'a> {
             "float" => return Ty::Float,
             "text" => return Ty::Text,
             "content" if ctx == TyCtx::Prop => return Ty::Content,
-            "content" => {
+            "attrs" if ctx == TyCtx::Prop => return Ty::Attrs,
+            "content" | "attrs" => {
+                let what = if name == "content" {
+                    "what a caller draws"
+                } else {
+                    "what an app adds"
+                };
                 self.err(
                     "MZ0702",
                     span,
-                    "`content` is the type of a prop only — what a caller draws is placed in the view, not kept in data".to_string(),
+                    format!("`{name}` is the type of a prop only — {what} is placed in the view, not kept in data"),
                 );
                 return Ty::Unknown;
             }
@@ -837,11 +911,11 @@ impl<'a> Resolver<'a> {
                 return Ty::Unknown;
             }
         }
-        if *arg == "content" {
+        if *arg == "content" || *arg == "attrs" {
             self.err_fix(
                 "MZ0703",
                 t.span,
-                format!("`{t}` — content is never optional: a caller who passes none leaves it empty; write `content`"),
+                format!("`{t}` — {arg} is never optional: a caller who passes none leaves it empty; write `{arg}`"),
                 (t.span, arg.to_string(), Confidence::Exact),
             );
             return Ty::Unknown;
@@ -889,15 +963,36 @@ impl<'a> Resolver<'a> {
     // Props and defaults
     // -----------------------------------------------------------------------------------
 
+    /// Every prop's type, and every state's and `let`'s: a view reads them alike.
     fn prop_types(&mut self) {
         for p in &self.c.props {
             let ty = self.ty_of(&p.ty, TyCtx::Prop);
             self.default(p, &ty);
             self.props.entry(p.name.clone()).or_insert(ty);
         }
+        for (word, worked) in (self.c.states.iter().map(|s| ("state", s)))
+            .chain(self.c.lets.iter().map(|l| ("let", l)))
+        {
+            let ty = self.held(word, worked);
+            self.props.entry(worked.name.clone()).or_insert(ty);
+        }
         for name in &self.c.broken {
             self.props.entry(name.clone()).or_insert(Ty::Unknown);
         }
+    }
+
+    /// The type of a `state` or a `let`.
+    fn held(&mut self, word: &str, worked: &Worked) -> Ty {
+        let ty = self.ty_of(&worked.ty, TyCtx::Prop);
+        if !matches!(ty, Ty::Event(_) | Ty::Content | Ty::Attrs) {
+            return ty;
+        }
+        self.err(
+            "MZ0719",
+            worked.ty.span,
+            format!("`{word} {}` cannot be {ty} — only a prop can be: it holds a value a program can work out", worked.name),
+        );
+        Ty::Unknown
     }
 
     /// One default form per type (RFC-0008 §1.2).
@@ -1001,7 +1096,12 @@ impl<'a> Resolver<'a> {
                     (whole, format!("{inner_written} = {value}"), Confidence::Exact),
                 );
             }
-            Ty::Record(_) | Ty::Event(_) | Ty::Fn | Ty::Content | Ty::Other(_) => self.err_fix(
+            Ty::Record(_)
+            | Ty::Event(_)
+            | Ty::Fn
+            | Ty::Content
+            | Ty::Attrs
+            | Ty::Other(_) => self.err_fix(
                 "MZ0706",
                 span,
                 format!("`prop {name}: {ty}` takes no default"),
@@ -1358,6 +1458,11 @@ impl<'a> Resolver<'a> {
                 span,
                 format!("`{shown}` is content, which is not a value — place it by writing `{shown}` alone on a line"),
             ),
+            (Ty::Attrs, _) => self.err(
+                "MZ0711",
+                span,
+                format!("`{shown}` is attributes, not a value — add them to an element by writing `{shown}` alone on a line inside it"),
+            ),
             (Ty::Other(_), _) => self.err(
                 "MZ0711",
                 span,
@@ -1371,19 +1476,23 @@ impl<'a> Resolver<'a> {
     // The view
     // -----------------------------------------------------------------------------------
 
+    /// Whether a word places content: a prop, or what a `for each` over a list of it binds.
+    fn is_content(&self, word: &str, scope: &Scope) -> bool {
+        let bound = scope.bindings.iter().rev().find(|(n, _)| n == word);
+        bound.map(|(_, ty)| ty).or_else(|| self.props.get(word)) == Some(&Ty::Content)
+    }
+
     fn element(&mut self, el: &Element, scope: &Scope) {
         match el.tag.as_str() {
             "nothing" => {}
             "when" => self.when(el, scope),
             "for" => self.for_each(el, scope),
-            word if self.imported.parts.contains_key(word)
-                && self.props.get(word) != Some(&Ty::Content) =>
-            {
+            word if self.imported.parts.contains_key(word) && !self.is_content(word, scope) => {
                 let part = Arc::clone(&self.imported.parts[word]);
                 self.part(el, &part, scope);
             }
             word if self.imported.modules.contains(word)
-                && self.props.get(word) != Some(&Ty::Content)
+                && !self.is_content(word, scope)
                 && crate::render::tag_for(word).is_none() =>
             {
                 self.err(
@@ -1393,7 +1502,7 @@ impl<'a> Resolver<'a> {
                 );
             }
             _ => {
-                if self.props.get(&el.tag) == Some(&Ty::Content) && !el.attrs.is_empty() {
+                if self.is_content(&el.tag, scope) && !el.attrs.is_empty() {
                     self.err(
                         "MZ0711",
                         el.span,
@@ -1401,17 +1510,35 @@ impl<'a> Resolver<'a> {
                     );
                     return;
                 }
+                if self.props.get(&el.tag) == Some(&Ty::Attrs) {
+                    self.err(
+                        "MZ0720",
+                        el.span,
+                        format!(
+                            "`{}` is attributes, so it stands inside the element it adds them to",
+                            el.tag
+                        ),
+                    );
+                    return;
+                }
                 for attr in &el.attrs {
+                    if attr.name == EXTRA {
+                        self.adds(attr);
+                        continue;
+                    }
                     // An unnamed attr is a word left on the element line itself; the view
                     // grammar has never given those a meaning, and they stay unchecked.
                     if attr.name.is_empty() || !is_ident(&attr.name) {
                         continue;
                     }
-                    let use_ = match attr.name.as_str() {
-                        "tap" | "change" => Use::Wire,
-                        _ => Use::Attr,
+                    let use_ = match crate::live::wire(&attr.name) {
+                        Some(_) => Use::Wire,
+                        None => Use::Attr,
                     };
                     self.attribute(attr, use_, None, scope);
+                    if use_ == Use::Wire {
+                        self.wired(el, attr);
+                    }
                 }
                 for child in &el.children {
                     self.element(child, scope);
@@ -1420,8 +1547,21 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// A line that puts what the app adds on an element. The same attributes on two elements
+    /// would be two elements with one `id`.
+    fn adds(&mut self, attr: &Attr) {
+        if let Some(line) = self.added {
+            self.err(
+                "MZ0720",
+                attr.span,
+                format!("`{}` is on line {line} already, and what an app adds goes on one element — keep one", attr.value),
+            );
+        }
+        self.added = Some(attr.span.start_line);
+    }
+
     /// An attribute's value, its conditions and its alternatives (RFC-0017 §6, tracker U10):
-    /// each condition is `<name>`, `not <name>` or `<name> is <variant or none>`, and each
+    /// each condition is `<name>`, `not <name>` `<name> is <value or none>` or `<name> in <list>`, and each
     /// later value is checked as the first is. After a link whose condition is `<path> is
     /// none`, the path holds a value: `helped_by = none when hint is none else hint`.
     ///
@@ -1479,6 +1619,12 @@ impl<'a> Resolver<'a> {
                 let ty = self.path(&p.value, &p.segments, p.span, scope);
                 self.truth_test(&ty, p, shape[0] == "not");
             }
+            ["", "in"] if !is_literal(&words[0].value) => {
+                let (v, xs) = (&words[0], &words[1]);
+                let ty = self.path(&v.value, &v.segments, v.span, scope);
+                let of = self.path(&xs.value, &xs.segments, xs.span, scope);
+                self.in_test(&ty, v, &of, xs);
+            }
             ["", "is"] if !is_literal(&words[0].value) => {
                 let (p, v) = (&words[0], &words[1]);
                 let ty = self.path(&p.value, &p.segments, p.span, scope);
@@ -1494,7 +1640,7 @@ impl<'a> Resolver<'a> {
                                 v.span,
                                 format!("`{}` is a `{e}`, which is never none", p.value),
                             );
-                        } else if !variants.contains(&v.value) {
+                        } else if !variants.contains(&v.value) && !self.equal_to(&ty, v, scope) {
                             let fix = nearest(&v.value, variants.iter().map(String::as_str));
                             let say = format!(
                                 "`when {} is {}` — `{}` is not a variant of `{e}`: {}",
@@ -1508,11 +1654,12 @@ impl<'a> Resolver<'a> {
                     }
                     Ty::Option(_) | Ty::List(_) | Ty::Content if v.value == "none" => {}
                     Ty::Unknown => {}
+                    other if self.equal_to(other, v, scope) => {}
                     other => self.err(
                         "MZ0712",
                         v.span,
                         format!(
-                            "`when {} is {}` — `{}` is {other}; an attribute condition tests an enum's variant, or `none` on an option, a list or content",
+                            "`when {} is {}` — `{}` is {other}; a condition tests an enum, a text or a whole number against a value of its type, or `none` on an option, a list or content",
                             p.value,
                             clip(&v.value),
                             p.value
@@ -1523,7 +1670,7 @@ impl<'a> Resolver<'a> {
             _ => self.err(
                 "MZ0712",
                 at,
-                "an attribute's `when` condition is `<name>`, `not <name>`, or `<name> is <variant or none>`"
+                "an attribute's `when` condition is `<name>`, `not <name>`, `<name> is <value or none>` or `<name> in <list>`"
                     .to_string(),
             ),
         }
@@ -1540,10 +1687,31 @@ impl<'a> Resolver<'a> {
         let slots = part.slots();
         let mut given: BTreeSet<&str> = BTreeSet::new();
         for attr in &el.attrs {
+            if attr.name == EXTRA {
+                let to = (part.props.iter().find(|(_, ty)| *ty == Ty::Attrs))
+                    .map_or("attributes", |(p, _)| p.name.as_str());
+                self.err(
+                    "MZ0720",
+                    attr.span,
+                    format!("`{name}` is another component — to pass what the app adds on to it, write `{to} = {}`", attr.value),
+                );
+                continue;
+            }
             if attr.name.is_empty() || !is_ident(&attr.name) {
                 continue;
             }
             let Some((prop, ty)) = part.props.iter().find(|(p, _)| p.name == attr.name) else {
+                if part.extra(&attr.name).is_some() {
+                    if !given.insert(&attr.name) {
+                        self.err(
+                            "MZ0717",
+                            attr.span,
+                            format!("`{}` is given to `{name}` twice — delete one", attr.name),
+                        );
+                    }
+                    self.attribute(attr, Use::Attr, None, scope);
+                    continue;
+                }
                 let props = || part.props.iter().map(|(p, _)| p.name.as_str());
                 let close = nearest(&attr.name, props())
                     .map_or(String::new(), |(to, _)| format!("; nearest is `{to}`"));
@@ -1779,7 +1947,21 @@ impl<'a> Resolver<'a> {
         }
         let got = self.path(v, &attr.segments, attr.span, scope);
         match (&got, want) {
-            (Ty::Unknown, _) | (Ty::Fn, Ty::Event(_)) => {}
+            (Ty::Unknown, _) => {}
+            (Ty::Fn, Ty::Event(payload)) => {
+                let takes = self.takes(v);
+                if takes.as_ref() != payload.as_deref() && takes != Some(Ty::Unknown) {
+                    let takes = takes.map_or("nothing".to_string(), |t| t.to_string());
+                    self.err(
+                        "MZ0711",
+                        attr.span,
+                        format!(
+                            "`{} = {v}` — `{part}` gives this {want}, and `fn {v}` takes {takes}",
+                            attr.name
+                        ),
+                    );
+                }
+            }
             _ if got == *want || got == *inner => {}
             (Ty::Option(t), _) if **t == *want => self.unnarrowed(v, &got, attr.span),
             _ => self.err("MZ0711", attr.span, wrong(&got.to_string())),
@@ -1982,7 +2164,7 @@ impl<'a> Resolver<'a> {
         let misplaced: Vec<&Attr> = el
             .attrs
             .iter()
-            .filter(|a| !a.name.is_empty() && !matches!(a.name.as_str(), "not" | "is"))
+            .filter(|a| !a.name.is_empty() && !matches!(a.name.as_str(), "not" | "is" | "in"))
             .collect();
         if let (Some(first), Some(last)) = (misplaced.first(), misplaced.last()) {
             let shown = format!("`{} = {}`", first.name, clip(&first.value));
@@ -2003,7 +2185,7 @@ impl<'a> Resolver<'a> {
         let cond: Vec<&Attr> = el
             .attrs
             .iter()
-            .filter(|a| a.name.is_empty() || matches!(a.name.as_str(), "not" | "is"))
+            .filter(|a| a.name.is_empty() || matches!(a.name.as_str(), "not" | "is" | "in"))
             .collect();
         let mut narrowed_else: Option<String> = None;
         // After `is some`'s rewrite the branch is the narrowed one; checking it as
@@ -2020,13 +2202,19 @@ impl<'a> Resolver<'a> {
                     self.truth_test(&ty, p, shape[0] == "not");
                 }
             }
+            ["", "in"] if !is_literal(&cond[0].value) => {
+                let (v, xs) = (cond[0], cond[1]);
+                let ty = self.path(&v.value, &v.segments, v.span, scope);
+                let of = self.path(&xs.value, &xs.segments, xs.span, scope);
+                self.in_test(&ty, v, &of, xs);
+            }
             ["", "is"] => {
                 let (p, v) = (cond[0], cond[1]);
                 if is_literal(&p.value) {
                     self.bad_condition(el, p.span);
                 } else {
                     let ty = self.path(&p.value, &p.segments, p.span, scope);
-                    if self.is_test(el, &ty, p, v) {
+                    if self.is_test(el, &ty, p, v, scope) {
                         narrowed_else = Some(p.value.clone());
                     } else if v.value == "some" {
                         narrowed_then = Some(p.value.clone());
@@ -2070,7 +2258,7 @@ impl<'a> Resolver<'a> {
         self.err(
             "MZ0712",
             span,
-            "a `when` condition is `<name>`, `not <name>`, or `<name> is <variant or none>`"
+            "a `when` condition is `<name>`, `not <name>`, `<name> is <value or none>` or `<name> in <list>`"
                 .to_string(),
         );
     }
@@ -2108,9 +2296,48 @@ impl<'a> Resolver<'a> {
         }
     }
 
+    /// `when v in xs`: a text, a whole number or an enum, and a list of the same.
+    fn in_test(&mut self, ty: &Ty, v: &Attr, of: &Ty, xs: &Attr) {
+        let say = match (ty, of) {
+            (Ty::Unknown, _) | (_, Ty::Unknown) => return,
+            (Ty::Text | Ty::Int | Ty::Enum(_), Ty::List(t)) if **t == *ty => return,
+            (Ty::Text | Ty::Int | Ty::Enum(_), Ty::List(t)) => {
+                format!("`{}` is {ty}, and `{}` is a list of {t}", v.value, xs.value)
+            }
+            (_, Ty::List(_)) => format!(
+                "`{}` is {ty} — `in` looks for a text, a whole number or an enum's variant",
+                v.value
+            ),
+            _ => format!("`in` looks in a list, and `{}` is {of}", xs.value),
+        };
+        self.err(
+            "MZ0712",
+            xs.span,
+            format!("`when {} in {}` — {say}", v.value, xs.value),
+        );
+    }
+
+    /// Whether `v`, after an `is`, is a value of the type on its left: a literal, or the name of
+    /// one. A name of another type, or of nothing, is left to what the caller says of it.
+    fn equal_to(&mut self, ty: &Ty, v: &Attr, scope: &Scope) -> bool {
+        match ty {
+            Ty::Text if v.value.starts_with('"') => return !v.value.contains('{'),
+            Ty::Int if is_number(&v.value) => return !v.value.contains('.'),
+            Ty::Text | Ty::Int | Ty::Enum(_) if !is_literal(&v.value) => {}
+            _ => return false,
+        }
+        let before = self.diags.len();
+        let other = self.path(&v.value, &v.segments, v.span, scope);
+        let same = other == *ty;
+        if !same {
+            self.diags.truncate(before);
+        }
+        same
+    }
+
     /// `when p is v`. Returns whether this is an option's `is none`, which narrows `p` in
     /// the `else` branch.
-    fn is_test(&mut self, el: &Element, ty: &Ty, p: &Attr, v: &Attr) -> bool {
+    fn is_test(&mut self, el: &Element, ty: &Ty, p: &Attr, v: &Attr, scope: &Scope) -> bool {
         let whole = Span {
             start_line: p.span.start_line,
             start_col: p.span.start_col,
@@ -2119,6 +2346,7 @@ impl<'a> Resolver<'a> {
         };
         match ty {
             Ty::Unknown => false,
+            Ty::Text | Ty::Int if self.equal_to(ty, v, scope) => false,
             Ty::Enum(e) => {
                 if v.value == "none" {
                     self.err(
@@ -2131,7 +2359,9 @@ impl<'a> Resolver<'a> {
                 let Some(decl) = self.find_enum(e) else {
                     return false;
                 };
-                if !decl.variants.iter().any(|x| x.name == v.value) {
+                let decl = decl.clone();
+                if !decl.variants.iter().any(|x| x.name == v.value) && !self.equal_to(ty, v, scope)
+                {
                     let fix = nearest(&v.value, decl.variants.iter().map(|x| x.name.as_str()));
                     let say = format!(
                         "`when {} is {}` — `{}` is not a variant of `{e}`: {}",
@@ -2229,7 +2459,7 @@ impl<'a> Resolver<'a> {
                     "MZ0712",
                     v.span,
                     format!(
-                        "`when {} is {}` — `is` tests an enum variant or `none`, and `{}` is {other}",
+                        "`when {} is {}` — `is` tests an enum, a text or a whole number against a value of its type, or `none`, and `{}` is {other}",
                         p.value,
                         clip(&v.value),
                         p.value
@@ -2307,11 +2537,29 @@ impl<'a> Resolver<'a> {
         if ok {
             inner.bindings.push((binding.clone(), elem.clone()));
         }
+        // `at i`: where it stands in the list, from 0.
+        let place = el.attrs.get(2).filter(|a| a.name == "at");
+        if let Some(place) = place {
+            let name = &place.value;
+            if !is_ident(name)
+                || self.names_in_scope(&inner).iter().any(|n| n == name)
+                || self.c.fns.contains(name)
+            {
+                self.err(
+                    "MZ0713",
+                    place.span,
+                    format!("`at {}` names the place of each item, with a name that nothing here has yet", clip(name)),
+                );
+            } else {
+                inner.bindings.push((name.clone(), Ty::Int));
+            }
+        }
 
         let mut keys = Vec::new();
         for attr in el.attrs.iter().skip(2) {
             match attr.name.as_str() {
                 "key" => keys.push(attr),
+                "at" if place.is_some_and(|p| p.span == attr.span) => {}
                 _ => self.err(
                     "MZ0713",
                     attr.span,
@@ -2354,10 +2602,26 @@ impl<'a> Resolver<'a> {
                         ),
                     );
                 }
-                self.key(key, &binding, &inner);
+                // Content has no name of its own, so its place is its key.
+                let by_place = elem == Ty::Content && place.is_some_and(|p| p.value == key.value);
+                if !by_place {
+                    self.key(key, &binding, &inner);
+                }
             }
         }
 
+        for worked in &el.lets {
+            let name = &worked.name;
+            if self.names_in_scope(&inner).iter().any(|n| n == name) {
+                self.err(
+                    "MZ0713",
+                    worked.span,
+                    format!("`let {name}` reuses a name already in scope — pick another, so `{name}` means one thing"),
+                );
+            }
+            let ty = self.held("let", worked);
+            inner.bindings.push((name.clone(), ty));
+        }
         for child in &el.children {
             self.element(child, &inner);
         }
@@ -2402,6 +2666,160 @@ impl<'a> Resolver<'a> {
         }
         let ty = self.path(v, &key.segments, key.span, scope);
         self.fits(&ty, Use::Key, v, key.span);
+    }
+
+    // -----------------------------------------------------------------------------------
+    // What answers a person (RFC-0017 §11)
+    // -----------------------------------------------------------------------------------
+
+    /// What a `fn` takes, or `None` when it takes nothing.
+    fn takes(&mut self, name: &str) -> Option<Ty> {
+        let c = self.c;
+        let handler = c.handlers.iter().find(|h| h.name == name)?;
+        let (_, _, ty) = handler.param.as_ref()?;
+        let before = self.diags.len();
+        let ty = self.ty_of(ty, TyCtx::Prop);
+        self.diags.truncate(before);
+        Some(ty)
+    }
+
+    /// What each `fn` takes is a type.
+    fn handlers(&mut self) {
+        for h in &self.c.handlers {
+            if let Some((_, _, written)) = &h.param {
+                self.ty_of(written, TyCtx::Prop);
+            }
+        }
+    }
+
+    /// `tap = next`: whether this element has what the `fn` takes.
+    fn wired(&mut self, el: &Element, attr: &Attr) {
+        let wire = attr.name.as_str();
+        if !self.c.fns.contains(&attr.value) {
+            return;
+        }
+        let (name, takes) = (&attr.value, self.takes(&attr.value));
+        let say = match (wire, &takes) {
+            (_, Some(Ty::Unknown)) => return,
+            ("swipe", Some(Ty::Int)) => return,
+            (_, Some(ty)) if !matches!(ty, Ty::Text | Ty::Int | Ty::Enum(_)) => format!(
+                "`{wire} = {name}` — a control holds text, so the `fn` it is wired to takes `text`, an `int`, or one of an enum's names, and `fn {name}` takes `{ty}`: only another `fn` can call it"
+            ),
+            ("ready", None) => return,
+            ("ready", _) => format!(
+                "`ready = {name}` — what the page does once its script is there holds nothing, so `fn {name}` takes nothing"
+            ),
+            ("swipe", _) => format!(
+                "`swipe = {name}` — a swipe says how far it went, in pixels to the right, so write `fn {name}(by: int)`"
+            ),
+            ("submit", Some(_)) => format!(
+                "`submit = {name}` — a form holds no one value, so `fn {name}` takes nothing: each of its controls gives its own as it changes"
+            ),
+            ("tap", Some(_)) if !el.attrs.iter().any(|a| a.name == "value") => format!(
+                "`tap = {name}` — `fn {name}` takes what this holds, and it holds nothing: give it a `value = …`"
+            ),
+            _ => return,
+        };
+        self.err("MZ0719", attr.span, say);
+    }
+
+    /// An `attrs` prop that no element places would leave out all that an app adds, unsaid.
+    fn placed(&mut self, view: &[Element]) {
+        fn names(el: &Element, name: &str) -> bool {
+            el.attrs.iter().any(|a| a.value == name)
+                || (el.children.iter().chain(el.else_children.iter().flatten()))
+                    .any(|inner| names(inner, name))
+        }
+        for p in &self.c.props {
+            let name = &p.name;
+            if p.ty == "attrs" && !view.iter().any(|el| names(el, name)) {
+                self.err(
+                    "MZ0720",
+                    p.span,
+                    format!("no element places `{name}`, so what an app adds would go nowhere — write `{name}` alone on a line in the element it is for"),
+                );
+            }
+        }
+    }
+
+    /// What can change, and what a page cannot change.
+    fn live(&mut self, view: &[Element]) {
+        let c = self.c;
+        let imported = self.imported;
+        let live = crate::live::Live::of(c, imported);
+        let roots: Vec<&Element> = view.iter().filter(|el| el.tag != "nothing").collect();
+        if !c.states.is_empty() {
+            let one = matches!(roots.as_slice(), [el] if !matches!(el.tag.as_str(), "when" | "for") && !imported.parts.contains_key(&el.tag));
+            if let Some(el) = roots.iter().find(|_| !one) {
+                self.err(
+                    "MZ0719",
+                    el.span,
+                    format!("`{}` has a `state`, so its view is one element with everything inside it, and no `when`, `for each` or other component around it", c.name),
+                );
+                return;
+            }
+        }
+        for el in &roots {
+            self.changes(el, &live);
+            let inside = el.children.iter().chain(el.else_children.iter().flatten());
+            for inner in inside {
+                self.outermost(inner);
+            }
+        }
+        let reshaped = roots.iter().any(|el| live.reshapes(el));
+        let content = c
+            .props
+            .iter()
+            .find(|p| p.ty == "content" || p.ty == "list(content)");
+        if let (true, Some(content)) = (reshaped, content) {
+            self.err(
+                "MZ0719",
+                content.span,
+                format!("`{}` is the app's own content, which is not in the page a second time, and a `when`, `for each` or component in this view changes with a `state` — draw both and set `hidden` on the one that is not shown", content.name),
+            );
+        }
+    }
+
+    /// `swipe` and `ready` are the whole component's, so they stand on its first element.
+    fn outermost(&mut self, el: &Element) {
+        for attr in &el.attrs {
+            let word = attr.name.as_str();
+            if matches!(word, "swipe" | "ready") && !self.imported.parts.contains_key(&el.tag) {
+                self.err(
+                    "MZ0719",
+                    attr.span,
+                    format!("`{word} = {}` is for the whole of `{}` — put it on the first element of the view", attr.value, self.c.name),
+                );
+            }
+        }
+        for inner in el.children.iter().chain(el.else_children.iter().flatten()) {
+            self.outermost(inner);
+        }
+    }
+
+    /// The parts of a view that change, each checked for what the page can do about it.
+    fn changes(&mut self, el: &Element, live: &crate::live::Live) {
+        let part = self.imported.parts.get(&el.tag);
+        if let Some(part) = part.filter(|p| p.component.is_live()) {
+            let name = &part.component.name;
+            self.err(
+                "MZ0719",
+                el.span,
+                format!("`{name}` answers a person by itself, and only the app knows where its rules are — take it as a `content` prop, which the app fills with it, or give `{name}` no `state` and no `fn`, and its events to `{}`", self.c.name),
+            );
+        }
+        let text = el.attrs.iter().find(|a| a.name == "text");
+        if let Some(text) = text.filter(|a| !el.children.is_empty() && live.attr(a)) {
+            self.err(
+                "MZ0719",
+                text.span,
+                format!("this text changes, and setting it takes away what else is in `{}` — put the text in an element of its own, such as a `mark`", el.tag),
+            );
+        }
+        let inner = live.inside(el);
+        for child in el.children.iter().chain(el.else_children.iter().flatten()) {
+            self.changes(child, &inner);
+        }
     }
 
     // -----------------------------------------------------------------------------------
@@ -2453,7 +2871,25 @@ impl<'a> Resolver<'a> {
                     continue;
                 }
             };
+            // An expression, or a name the `fn` gives a value itself, is the module's to check.
+            let given = e
+                .arg
+                .as_ref()
+                .map(|(arg, _)| arg.split('.').next().unwrap_or(arg));
+            if payload.is_some()
+                && (e.worked_out || given.is_some_and(|name| self.own_name(&e.in_fn, name)))
+            {
+                continue;
+            }
             match (payload, &e.arg) {
+                (None, None) if e.worked_out => self.err(
+                    "MZ0715",
+                    e.target_span,
+                    format!(
+                        "`emit {}(…)` — `{}` is event(none) and carries no value",
+                        e.target, e.target
+                    ),
+                ),
                 (None, None) => {}
                 (None, Some((_, span))) => {
                     let whole = Span {
@@ -2483,6 +2919,21 @@ impl<'a> Resolver<'a> {
                 (Some(t), Some((arg, span))) => self.payload(&written, &t, &t, arg, *span),
             }
         }
+    }
+
+    /// Whether `name` is what a `fn` takes or one its body binds.
+    fn own_name(&self, in_fn: &str, name: &str) -> bool {
+        (self.c.handlers.iter())
+            .filter(|h| h.name == in_fn)
+            .any(|h| {
+                h.param.as_ref().is_some_and(|(p, _, _)| p == name)
+                    || h.lines.iter().any(|l| {
+                        let words: Vec<&str> = l.text.split_whitespace().take(3).collect();
+                        matches!(words.as_slice(), ["let" | "var", bound, ..] if bound.trim_end_matches(':') == name)
+                            || matches!(words.as_slice(), ["for", "each", bound] if *bound == name)
+                            || matches!(words.as_slice(), ["case", "ok" | "error", bound] if *bound == name)
+                    })
+            })
     }
 
     /// Check an `emit` argument against the event's payload type `want`; `carries` is the
@@ -2566,6 +3017,11 @@ fn is_ident(s: &str) -> bool {
         .next()
         .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
         && s.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+}
+
+/// The props that are what an app adds.
+fn c_extras(c: &Component) -> impl Iterator<Item = &PropDecl> {
+    c.props.iter().filter(|p| p.ty == "attrs")
 }
 
 fn is_literal(v: &str) -> bool {

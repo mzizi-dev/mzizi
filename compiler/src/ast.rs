@@ -30,6 +30,12 @@ pub struct Component {
     pub fns: Vec<String>,
     /// Every `emit` statement in every `fn` body, in source order.
     pub emits: Vec<Emit>,
+    /// What the component remembers while it is on a page (RFC-0017 §11), in order.
+    pub states: Vec<Worked>,
+    /// What it works out from its props and its state (RFC-0017 §11), in order.
+    pub lets: Vec<Worked>,
+    /// The `fn`s with their bodies as written, in order: what answers a tap.
+    pub handlers: Vec<Handler>,
     /// Names declared by lines that failed to parse. The resolver treats them as known
     /// with an unknown type, so one broken `prop` line is one diagnostic rather than one
     /// per use of the prop (RFC-0001 §4.1).
@@ -49,6 +55,59 @@ impl Component {
     pub fn has_contract(&self) -> bool {
         self.contract.is_some()
     }
+
+    /// Whether it answers a person: it remembers something, or has a `fn`. What draws one
+    /// draws it at its start, and [`crate::run::component`] writes a step for it.
+    pub fn is_live(&self) -> bool {
+        !self.states.is_empty() || !self.fns.is_empty()
+    }
+
+    /// Whether it holds code that only a module's check reads: a value worked out, or a `fn`
+    /// that does more than `emit`.
+    pub fn has_code(&self) -> bool {
+        !self.states.is_empty()
+            || !self.lets.is_empty()
+            || (self.handlers.iter()).any(|h| h.param.is_some() || !h.only_emits)
+            || self.view.iter().flatten().any(Element::works_out)
+    }
+}
+
+/// `state front: int = 0` or `let shown: text = "{front}"`: a name, its type, and the value as
+/// written, which is an expression of a program (RFC-0013 §3) that may take several lines.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Worked {
+    /// The name.
+    pub name: String,
+    /// Where the name is.
+    pub span: Span,
+    /// Its type, which is always written.
+    pub ty: TypeExpr,
+    /// The value as written, from the line of the name to its last.
+    pub lines: Vec<CodeLine>,
+}
+
+/// A `fn` of a component: what a tap, a typed value or a swipe does.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Handler {
+    /// The name.
+    pub name: String,
+    /// Where the name is.
+    pub span: Span,
+    /// What the control holds, for a `fn` that takes it: its name, where that is, its type.
+    pub param: Option<(String, Span, TypeExpr)>,
+    /// The body, without the closing `end`.
+    pub lines: Vec<CodeLine>,
+    /// Whether the body holds nothing but `emit` lines.
+    pub only_emits: bool,
+}
+
+/// A line of a program inside a component, whole, so that a column in it is a column of the file.
+#[derive(Clone, Debug, PartialEq)]
+pub struct CodeLine {
+    /// Its number in the file.
+    pub number: u32,
+    /// The line, with its indentation.
+    pub text: String,
 }
 
 /// An enum whose variants carry data columns (RFC-0001 §1.3).
@@ -159,8 +218,10 @@ pub struct Emit {
     pub target: String,
     /// Where the event name is.
     pub target_span: Span,
-    /// The payload as written, and where, when one was given.
+    /// The payload as written, and where, when one value was given.
     pub arg: Option<(String, Span)>,
+    /// Whether the payload is an expression, which is checked as a program's is.
+    pub worked_out: bool,
 }
 
 /// A prop declaration: `prop name: type [= default]`.
@@ -179,7 +240,14 @@ pub struct PropDecl {
     pub default: Option<String>,
     /// From the `=` through the end of the default, for fixes that delete or rewrite it.
     pub default_span: Option<Span>,
+    /// What an `attrs` prop takes, as written after `allow`: `"id"`, `"aria-*"`. Empty where it
+    /// is not written, which is [`crate::extra::USUAL`].
+    pub allow: Vec<(String, Span)>,
 }
+
+/// The name of the [`Attr`] that stands for the line that places an `attrs` prop: its value is
+/// the prop's name. No attribute has this name, so nothing else reads it as one.
+pub const EXTRA: &str = "*";
 
 /// A view element: a word, its attributes, and its children.
 #[derive(Debug, PartialEq)]
@@ -194,6 +262,19 @@ pub struct Element {
     pub children: Vec<Element>,
     /// The `else` branch of a `when`, when it has one (RFC-0008 §4).
     pub else_children: Option<Vec<Element>>,
+    /// What a `for each` works out for each item: its `let` lines (RFC-0017 §11).
+    pub lets: Vec<Worked>,
+}
+
+impl Element {
+    /// Whether a `for each` in it, or it itself, has a `let`.
+    fn works_out(&self) -> bool {
+        let inside = self
+            .children
+            .iter()
+            .chain(self.else_children.iter().flatten());
+        !self.lets.is_empty() || inside.into_iter().any(Self::works_out)
+    }
 }
 
 /// One attribute: `name = value`, or one word of a condition tail (`is offline`), whose

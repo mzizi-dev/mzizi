@@ -43,7 +43,7 @@ fn method_fix(word: &str) -> (String, Option<(String, Confidence)>) {
     (word.to_string(), fix)
 }
 
-impl Parser {
+impl Parser<'_> {
     /// `service <name>` … `end service <name>`. The `service` word is next.
     pub(super) fn parse_service(&mut self, docs: Vec<String>) -> Option<Service> {
         self.bump(); // `service`
@@ -201,7 +201,7 @@ impl Parser {
                         if k == "view" {
                             self.parse_elements(&mut stack);
                         } else {
-                            self.parse_fn_body(&mut stack, "");
+                            self.parse_fn_body(&mut stack, "", &mut Vec::new());
                         }
                         self.diags.truncate(before);
                         self.unwinding = false;

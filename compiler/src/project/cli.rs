@@ -119,6 +119,14 @@ fn on_project(
         eprintln!("mz: the component checks and does not lower yet; nothing built");
         return ExitCode::from(1);
     }
+    if let (Some((file, refused)), "check") = (&inspection.refused, command) {
+        let _ = writeln!(
+            stream,
+            "mz: 0 errors; it does not lower yet, {file}:{}:{}: {}",
+            refused.span.start_line, refused.span.start_col, refused.say
+        );
+        return ExitCode::SUCCESS;
+    }
     if command == "check" {
         let _ = writeln!(
             stream,

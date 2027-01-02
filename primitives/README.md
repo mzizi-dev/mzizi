@@ -15,20 +15,20 @@ task specs use too (`benchmarks/prompts/mzizi-guide.md`). Decided in
 open surface: neither an RFC-0001 §1.5 amendment making it first-class
 with a checked URL rule nor a deletion was done.
 
-| Primitive     | Shape                    | Why it is here                                                                     |
-| ------------- | ------------------------ | ---------------------------------------------------------------------------------- |
-| `button`      | variant × size           | The most-composed primitive, and the one carrying the touch-floor contract         |
-| `input`       | size                     | Form foundation; the other interactive primitive with a touch floor                |
-| `badge`       | variant                  | The simplest real variant table                                                    |
-| `alert`       | variant with a11y column | Shows a column that is not styling — `announce` pins the ARIA role to the severity |
-| `card`        | container                | Surface + nested slots                                                             |
-| `avatar`      | size, with fallback      | Two columns per variant, and `when … is none … else` on an `option(text)`          |
-| `separator`   | axis                     | Smallest useful primitive                                                          |
-| `label`       | text                     | Names a control; `text` on the root, checked by a `render` clause                  |
-| `progress`    | int value                | The indicator's offset is integer arithmetic in the view (tracker U11)             |
-| `skeleton`    | none                     | A placeholder; its sizing `class` waits on pass-through attributes (tracker U3)    |
-| `spinner`     | size, `use motion`       | The capability declaration in practice                                             |
-| `confirm_bar` | composition              | Made of `alert` and `button`, each brought in by one `import` line — see below     |
+| Primitive     | Shape                    | Why it is here                                                                            |
+| ------------- | ------------------------ | ----------------------------------------------------------------------------------------- |
+| `button`      | variant × size           | The most-composed primitive, and the one carrying the touch-floor contract                |
+| `input`       | size                     | Form foundation; the other interactive primitive with a touch floor                       |
+| `badge`       | variant                  | The simplest real variant table                                                           |
+| `alert`       | variant with a11y column | Shows a column that is not styling — `announce` pins the ARIA role to the severity        |
+| `card`        | container                | Surface + nested slots                                                                    |
+| `avatar`      | size, with fallback      | Two columns per variant, and `when … is none … else` on an `option(text)`                 |
+| `separator`   | axis                     | Smallest useful primitive                                                                 |
+| `label`       | text                     | Names a control; `text` on the root, checked by a `render` clause                         |
+| `progress`    | int value                | The indicator's offset is integer arithmetic in the view (tracker U11)                    |
+| `skeleton`    | none                     | A placeholder; its size is a style sheet's to say, never an app's attribute (RFC-0017 §4) |
+| `spinner`     | size, `use motion`       | The capability declaration in practice                                                    |
+| `confirm_bar` | composition              | Made of `alert` and `button`, each brought in by one `import` line — see below            |
 
 ## Do we use crates? Three tiers, and the answer differs per tier
 

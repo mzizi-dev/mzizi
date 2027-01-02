@@ -2,7 +2,7 @@
 //! Each file's local body is lowered with its own checked import context,
 //! while imported nominal names map to the exact defining module's Rust type.
 
-use super::{Lower, Package, control, ident, library, program_runtime};
+use super::{Lower, Package, control, door, ident, library, program_runtime};
 use crate::diagnostic::{Diagnostic, Severity};
 use crate::parse::ParsedProjectFile;
 use crate::project::{self, BodyCheckError, FileKind, Project};
@@ -202,20 +202,35 @@ pub fn lower_library(project: &Project) -> Result<Package, ProjectLowerError> {
             &mut mods,
         )?);
     }
-    let source = (project.components.get(&entry.file)).map_or(&entry.file, |c| &c.file);
+    let component = project.components.get(&entry.file);
+    let source = component.map_or(&entry.file, |c| &c.file);
+    let door = component.zip(entry.body.as_ref()).and_then(|(c, own)| {
+        let modules = parsed.files.iter().filter_map(|f| f.body.as_ref());
+        door::door(own, modules, &c.door)
+    });
+    let answers = door.as_ref().is_some_and(|d| d.answers);
+    if let Some(door) = door {
+        let _ = write!(
+            mods,
+            "\nmod {name};\npub use {name}::{};\n",
+            door.exports,
+            name = door::FILE
+        );
+        files.push((format!("src/{}.rs", door::FILE), door.code));
+    }
     let needs = library::Needs::of(files.iter().map(|(_, text)| text.as_str()));
     files.insert(
         0,
         (
             "src/lib.rs".to_owned(),
-            library::root(source, &name, needs, &mods),
+            library::root(source, &name, needs, &mods, answers),
         ),
     );
     files.insert(
         0,
         (
             "Cargo.toml".to_owned(),
-            library::cargo_manifest(&name, source),
+            library::cargo_manifest(&name, source, answers),
         ),
     );
     let manifest = super::manifest::render(&files);

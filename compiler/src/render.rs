@@ -23,9 +23,10 @@
 
 use std::fmt;
 
-use crate::ast::{Attr, Component, Element, EnumDecl, PropDecl};
+use crate::ast::{Attr, Component, EXTRA, Element, EnumDecl, PropDecl, Worked};
+use crate::live::{Live, wire};
 use crate::numbers::mz_float_text;
-use crate::resolve::{Imported, Part as Composed, Tables, Ty, tables};
+use crate::resolve::{Imported, Part as Composed, Tables, Ty, tables, type_of};
 
 /// One node of an element tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -65,6 +66,9 @@ pub enum Value {
     List(Vec<Value>),
     /// What the caller drew, for a `content` prop.
     Content(Vec<Node>),
+    /// The attributes the caller adds, for an `attrs` prop: each name once, in the order of the
+    /// names, as the lowered component has them.
+    Attrs(std::collections::BTreeMap<String, String>),
 }
 
 /// Why a component could not be rendered. Every case is a refusal: a render that cannot be
@@ -141,6 +145,7 @@ pub fn tag_for(word: &str) -> Option<&'static str> {
         "picture" => "img",
         "button" | "control" => "button",
         "link" => "a",
+        "heading_1" => "h1",
         "heading" => "h2",
         "heading_3" => "h3",
         "heading_4" => "h4",
@@ -150,13 +155,41 @@ pub fn tag_for(word: &str) -> Option<&'static str> {
         "item" => "li",
         "article" => "article",
         "section" => "section",
+        "navigation" => "nav",
+        "header" => "header",
+        "footer" => "footer",
+        "aside" => "aside",
+        "strong" => "strong",
+        "emphasis" => "em",
+        "figure_caption" => "figcaption",
+        "details" => "details",
+        "summary" => "summary",
+        "dialog" => "dialog",
+        "progress" => "progress",
+        "output" => "output",
+        "textarea" => "textarea",
+        "select" => "select",
+        "option" => "option",
+        "option_group" => "optgroup",
+        "table" => "table",
+        "table_caption" => "caption",
+        "table_head" => "thead",
+        "table_body" => "tbody",
+        "table_foot" => "tfoot",
+        "table_row" => "tr",
+        "table_heading" => "th",
+        "table_cell" => "td",
         "time" => "time",
         "form" => "form",
         "group" => "fieldset",
         "legend" => "legend",
         "entry" => "input",
         "drawing" => "svg",
+        "drawing_title" => "title",
         "path" => "path",
+        "circle" => "circle",
+        "rectangle" => "rect",
+        "line" => "line",
         _ => return None,
     })
 }
@@ -182,6 +215,8 @@ pub fn is_flag(name: &str) -> bool {
             | "autofocus"
             | "novalidate"
             | "inert"
+            | "swiped"
+            | "data-swipe"
     )
 }
 
@@ -230,20 +265,38 @@ fn names_a_host(rest: &str) -> bool {
 /// markup (an event wire).
 pub fn markup_attr(name: &str) -> Option<String> {
     Some(match name {
-        "tap" | "change" => return None,
+        n if crate::live::wire(n).is_some() => return None,
+        // What moves under the finger, and the key that does what a press of this does.
+        "swiped" => "data-swipe".to_string(),
+        "shortcut" => "data-key".to_string(),
         "slot" => "data-slot".to_string(),
         "portal" => "data-portal".to_string(),
         "source" => "src".to_string(),
         "for_id" => "for".to_string(),
+        "form_id" => "form".to_string(),
+        "list_id" => "list".to_string(),
+        "option_label" => "label".to_string(),
+        "popover_target" => "popovertarget".to_string(),
+        "popover_action" => "popovertargetaction".to_string(),
+        "command_for" => "commandfor".to_string(),
+        "closed_by" => "closedby".to_string(),
         "view_box" => "viewBox".to_string(),
         n if is_flag(n) => n.to_string(),
         "class" | "id" | "role" | "href" | "src" | "alt" | "for" | "type" | "name" | "value"
         | "placeholder" | "style" | "title" | "lang" | "dir" | "tabindex" | "width" | "height"
         | "target" | "rel" | "action" | "method" | "min" | "max" | "step" | "inputmode"
         | "autocomplete" | "pattern" | "maxlength" | "datetime" | "loading" | "fill" | "stroke"
-        | "d" => name.to_string(),
-        "stroke_width" | "stroke_linecap" | "stroke_linejoin" => name.replace('_', "-"),
+        | "d" | "cx" | "cy" | "r" | "x" | "y" | "rx" | "ry" | "x1" | "y1" | "x2" | "y2"
+        | "opacity" | "transform" | "rows" | "cols" | "colspan" | "rowspan" | "scope"
+        | "minlength" | "enterkeyhint" | "spellcheck" | "autocapitalize" | "decoding"
+        | "fetchpriority" | "sizes" | "download" | "hreflang" | "accept" | "popover"
+        | "command" => name.to_string(),
+        "stroke_width" | "stroke_linecap" | "stroke_linejoin" | "stroke_dasharray"
+        | "stroke_dashoffset" | "stroke_opacity" | "fill_opacity" | "fill_rule" | "clip_rule" => {
+            name.replace('_', "-")
+        }
         n if n.starts_with("aria_") => n.replace('_', "-"),
+        n if n.starts_with("data_") => n.replace('_', "-"),
         n => format!("data-{}", n.replace('_', "-")),
     })
 }
@@ -326,13 +379,36 @@ pub fn tree_with(
     imported: &Imported,
     props: &[(&str, Value)],
 ) -> Result<Vec<Node>, RenderError> {
+    tree_heard(component, imported, props, Vec::new())
+}
+
+/// [`tree_with`], for a component inside another that gives the events in `heard` the names of
+/// what they do. One with a state is drawn as it starts.
+fn tree_heard(
+    component: &Component,
+    imported: &Imported,
+    props: &[(&str, Value)],
+    heard: Vec<(String, String)>,
+) -> Result<Vec<Node>, RenderError> {
     let types = tables(component, imported);
     let mut env = Env {
         values: bind(component, imported, &types, props)?,
         c: component,
         imported,
         types,
+        unread: Vec::new(),
+        live: Live::of(component, imported),
+        binding: !component.states.is_empty(),
+        bound: 0,
+        heard,
     };
+    for worked in component.states.iter().chain(&component.lets) {
+        let ty = (env.types.props.get(&worked.name).cloned()).unwrap_or(Ty::Unknown);
+        match start(&env, worked, &ty) {
+            Ok(value) => env.values.push((worked.name.clone(), ty, value)),
+            Err(e) => env.unread.push((worked.name.clone(), e.to_string())),
+        }
+    }
     let mut out = Vec::new();
     for el in component.view.as_deref().unwrap_or(&[]) {
         element(&mut env, el, &mut out)?;
@@ -347,6 +423,89 @@ struct Env<'a> {
     imported: &'a Imported,
     types: Tables,
     values: Vec<(String, Ty, Value)>,
+    /// Each `state` and `let` whose program this renderer does not work out, and why.
+    unread: Vec<(String, String)>,
+    /// What in the view changes, where the cursor stands.
+    live: Live<'a>,
+    /// Whether an element says which of its attributes change, and how many have so far.
+    binding: bool,
+    bound: usize,
+    /// What the component outside calls each event it listens to.
+    heard: Vec<(String, String)>,
+}
+
+/// What a `state` or a `let` is when nobody has touched the component. This renderer reads what a
+/// component usually starts with: a literal, a name, a text with values in it, whole-number
+/// arithmetic and one comparison. A program that says more is the lowered component's to run.
+fn start(env: &Env, worked: &Worked, ty: &Ty) -> Result<Value, RenderError> {
+    let more = || {
+        RenderError::Unsupported(format!(
+            "`{}` is worked out by a program, which only the built component runs",
+            worked.name
+        ))
+    };
+    let [line] = worked.lines.as_slice() else {
+        return Err(more());
+    };
+    let written = (line.text.split_once('=')).map_or("", |(_, v)| v.trim());
+    let inner = match ty {
+        Ty::Option(inner) if written != "none" => inner,
+        ty => ty,
+    };
+    let path = |p: &str| !p.is_empty() && crate::viewexpr::parse(p).is_ok_and(|e| e.is_path());
+    Ok(match (inner, written) {
+        (_, "none") => Value::None,
+        (Ty::List(_), "[]") => Value::List(Vec::new()),
+        (Ty::Bool, "true" | "false") => Value::Bool(written == "true"),
+        (Ty::Bool, w) if !path(w) => {
+            let (subject, want) = w.split_once(" is ").ok_or_else(more)?;
+            let (want, negated) = match want.strip_prefix("not ") {
+                Some(want) => (want, true),
+                None => (want, false),
+            };
+            let literal = want.starts_with('"') && want[1..].find('"') == Some(want.len() - 2)
+                || crate::resolve::is_number(want);
+            if !path(subject) || !(literal || path(want)) {
+                return Err(more());
+            }
+            let word = |name: &str, value: &str| Attr {
+                name: name.to_string(),
+                value: value.to_string(),
+                span: worked.span,
+                segments: Vec::new(),
+                guard: None,
+                otherwise: Vec::new(),
+            };
+            let words = [word("", subject), word("is", want)];
+            Value::Bool(holds_words(env, &words.iter().collect::<Vec<_>>())? != negated)
+        }
+        (Ty::Float, w) if crate::resolve::is_number(w) => {
+            Value::Float(w.parse().map_err(|_| more())?)
+        }
+        (Ty::Int, w) if !path(w) => match crate::viewexpr::parse(w) {
+            Ok(_) => Value::Int(interpolated(env, w)?.parse().map_err(|_| more())?),
+            Err(_) => return Err(more()),
+        },
+        (Ty::Text, w) if w.starts_with('"') => {
+            // One literal and nothing after it, with no escape in it.
+            if w[1..].find('"') != Some(w.len() - 2) || w.contains('\\') {
+                return Err(more());
+            }
+            let mut out = String::new();
+            for part in parts(unquote(w)).ok_or_else(more)? {
+                match part {
+                    Part::Text(t) => out.push_str(t),
+                    Part::Body(b) if crate::viewexpr::parse(b).is_ok() => {
+                        out.push_str(&interpolated(env, b)?);
+                    }
+                    Part::Body(_) => return Err(more()),
+                }
+            }
+            Value::Text(out)
+        }
+        (_, w) if path(w) => lookup(env, w)?.1,
+        _ => return Err(more()),
+    })
 }
 
 fn describe(v: &Value) -> String {
@@ -360,6 +519,7 @@ fn describe(v: &Value) -> String {
         Value::Record(_) => "a record".to_string(),
         Value::List(_) => "a list".to_string(),
         Value::Content(_) => "content".to_string(),
+        Value::Attrs(_) => "attributes".to_string(),
     }
 }
 
@@ -388,7 +548,8 @@ fn check_value(
         | (Ty::Int, Value::Int(_))
         | (Ty::Float, Value::Float(_))
         | (Ty::Text, Value::Text(_))
-        | (Ty::Content, Value::Content(_)) => Ok(()),
+        | (Ty::Content, Value::Content(_))
+        | (Ty::Attrs, Value::Attrs(_)) => Ok(()),
         (Ty::List(inner), Value::List(items)) => items
             .iter()
             .try_for_each(|item| check_value(c, imported, types, prop, inner, item)),
@@ -470,6 +631,7 @@ fn bind(
             (None, None, Ty::Option(_)) => Value::None,
             (None, None, Ty::List(_)) => Value::List(Vec::new()),
             (None, None, Ty::Content) => Value::Content(Vec::new()),
+            (None, None, Ty::Attrs) => Value::Attrs(Default::default()),
             (None, None, _) => return Err(RenderError::MissingProp(prop.name.clone())),
         };
         check_value(c, imported, types, prop, &ty, &value)?;
@@ -484,6 +646,11 @@ fn lookup(env: &Env, path: &str) -> Result<(Ty, Value), RenderError> {
     let unresolved = || RenderError::Unresolved(path.to_string());
     let segments: Vec<&str> = path.split('.').collect();
     let head = segments[0];
+    if let Some((_, why)) = env.unread.iter().find(|(n, _)| n == head)
+        && !env.values.iter().any(|(n, _, _)| n == head)
+    {
+        return Err(RenderError::Unsupported(why.clone()));
+    }
     let (mut ty, mut value, mut next) = if let Some((_, ty, v)) =
         env.values.iter().rev().find(|(n, _, _)| n == head)
     {
@@ -563,7 +730,7 @@ fn path_text(env: &Env, path: &str) -> Result<Option<String>, RenderError> {
         Value::Float(x) => mz_float_text(x),
         Value::Text(t) => t,
         Value::Variant(v) => v,
-        Value::Record(_) | Value::List(_) | Value::Content(_) => {
+        Value::Record(_) | Value::List(_) | Value::Content(_) | Value::Attrs(_) => {
             return Err(RenderError::Unresolved(path.to_string()));
         }
     }))
@@ -649,7 +816,7 @@ fn holds(env: &Env, el: &Element) -> Result<bool, RenderError> {
 pub(crate) fn condition(el: &Element) -> Vec<&Attr> {
     el.attrs
         .iter()
-        .filter(|a| a.name.is_empty() || matches!(a.name.as_str(), "not" | "is"))
+        .filter(|a| a.name.is_empty() || matches!(a.name.as_str(), "not" | "is" | "in"))
         .collect()
 }
 
@@ -667,13 +834,30 @@ fn holds_words(env: &Env, cond: &[&Attr]) -> Result<bool, RenderError> {
                 ))),
             }
         }
+        ["", "in"] => {
+            let value = lookup(env, &cond[0].value)?.1;
+            match lookup(env, &cond[1].value)?.1 {
+                Value::List(items) => Ok(items.contains(&value)),
+                _ => Err(RenderError::Unresolved(cond[1].value.clone())),
+            }
+        }
         ["", "is"] => {
             let (subject, want) = (cond[0], cond[1].value.as_str());
-            Ok(match (lookup(env, &subject.value)?.1, want) {
+            let (mut ty, have) = lookup(env, &subject.value)?;
+            while let Ty::Option(inner) = ty {
+                ty = *inner;
+            }
+            Ok(match (have, want) {
                 (Value::None, "none") => true,
                 (Value::List(items), "none") => items.is_empty(),
                 (Value::Content(nodes), "none") => nodes.is_empty(),
-                (Value::Variant(v), w) => v == w,
+                (_, "none") | (Value::None, _) => false,
+                (Value::Variant(v), w) if has_variant(env, &ty, w) => v == w,
+                (Value::Text(a), w) if w.starts_with('"') => a == unquote(w),
+                (Value::Int(a), w) if crate::resolve::is_number(w) => w.parse() == Ok(a),
+                (have @ (Value::Text(_) | Value::Int(_) | Value::Variant(_)), w) => {
+                    have == lookup(env, w)?.1
+                }
                 _ => false,
             })
         }
@@ -681,6 +865,11 @@ fn holds_words(env: &Env, cond: &[&Attr]) -> Result<bool, RenderError> {
             "a `when` condition this renderer does not read".to_string(),
         )),
     }
+}
+
+fn has_variant(env: &Env, ty: &Ty, name: &str) -> bool {
+    let Ty::Enum(e) = ty else { return false };
+    find_enum(env.c, env.imported, e).is_some_and(|e| e.variants.iter().any(|v| v.name == name))
 }
 
 /// The alternative of a conditional attribute that applies, or `None` when no guard holds
@@ -718,18 +907,33 @@ fn element(env: &mut Env, el: &Element, out: &mut Vec<Node>) -> Result<(), Rende
             let (Ty::List(ty), Value::List(items)) = lookup(env, &source.value)? else {
                 return Err(RenderError::Unresolved(source.value.clone()));
             };
-            for item in items {
+            let inner = env.live.inside(el);
+            let outer = std::mem::replace(&mut env.live, inner);
+            let place = el.attrs.get(2).filter(|a| a.name == "at");
+            for (i, item) in items.into_iter().enumerate() {
+                let depth = env.values.len();
+                if let Some(place) = place {
+                    let i = Value::Int(i64::try_from(i).unwrap_or(i64::MAX));
+                    env.values.push((place.value.clone(), Ty::Int, i));
+                }
                 env.values.push((each.value.clone(), (*ty).clone(), item));
+                for worked in &el.lets {
+                    let ty = type_of(env.c, env.imported, &worked.ty);
+                    let value = start(env, worked, &ty)?;
+                    env.values.push((worked.name.clone(), ty, value));
+                }
                 for child in &el.children {
                     element(env, child, out)?;
                 }
-                env.values.pop();
+                env.values.truncate(depth);
             }
+            env.live = outer;
             return Ok(());
         }
         _ => {}
     }
-    if env.types.props.get(&el.tag) == Some(&Ty::Content) {
+    let bound = env.values.iter().rev().find(|(n, _, _)| *n == el.tag);
+    if matches!(bound, Some((_, Ty::Content, _))) {
         if let (_, Value::Content(nodes)) = lookup(env, &el.tag)? {
             out.extend(nodes);
         }
@@ -743,8 +947,25 @@ fn element(env: &mut Env, el: &Element, out: &mut Vec<Node>) -> Result<(), Rende
     let tag = tag_for(word).ok_or_else(|| RenderError::UnknownElement(word.to_string()))?;
     let mut attrs = Vec::new();
     let mut children = Vec::new();
+    let mut changes = Vec::new();
     for attr in el.attrs.iter().filter(|a| !a.name.is_empty()) {
-        // `text` is the element's first child; an event wire is not markup.
+        if attr.name == EXTRA {
+            continue;
+        }
+        if let Some(event) = wire(&attr.name) {
+            if let Some(action) = action(env, &attr.value) {
+                attrs.push((format!("data-on-{event}"), action));
+            }
+            continue;
+        }
+        if env.binding && env.live.attr(attr) {
+            let name = match attr.name.as_str() {
+                "text" => "text".to_string(),
+                n => markup_attr(n).unwrap_or_default(),
+            };
+            changes.push(format!("{name}:v.{}", env.bound + changes.len()));
+        }
+        // `text` is the element's first child.
         let name = match attr.name.as_str() {
             "text" => None,
             n => match markup_attr(n) {
@@ -770,6 +991,22 @@ fn element(env: &mut Env, el: &Element, out: &mut Vec<Node>) -> Result<(), Rende
             attrs.push((name, value));
         }
     }
+    if let Some(extra) = el.attrs.iter().find(|a| a.name == EXTRA)
+        && let (_, Value::Attrs(given)) = lookup(env, &extra.value)?
+    {
+        let own = written_on(el);
+        let prop = env.c.props.iter().find(|p| p.name == extra.value);
+        let allow = prop.map(crate::extra::allowed).unwrap_or_default();
+        attrs.extend(
+            given
+                .into_iter()
+                .filter(|(name, _)| crate::extra::takes(&allow, name) && !own.contains(name)),
+        );
+    }
+    env.bound += changes.len();
+    if !changes.is_empty() {
+        attrs.push(("data-bind".to_string(), changes.join(" ")));
+    }
     if is_void(tag) && !(el.children.is_empty() && children.is_empty()) {
         return Err(RenderError::Unsupported(format!(
             "`{word}` is a `{tag}`, which cannot have children"
@@ -786,15 +1023,47 @@ fn element(env: &mut Env, el: &Element, out: &mut Vec<Node>) -> Result<(), Rende
     Ok(())
 }
 
+/// The names an element writes itself, whether or not each is there each time. What an app adds
+/// never takes the place of one: a browser would keep the first and drop the other.
+pub(crate) fn written_on(el: &Element) -> Vec<String> {
+    (el.attrs.iter())
+        .filter(|a| !a.name.is_empty() && a.name != EXTRA && a.name != "text")
+        .filter_map(|a| markup_attr(&a.name))
+        .collect()
+}
+
+/// The name of what a wire does, which the page's script gives back: a `fn`'s, an event's in a
+/// component that answers by itself, and otherwise the one the component outside gave the event.
+fn action(env: &Env, written: &str) -> Option<String> {
+    if env.c.is_live() {
+        return Some(written.to_string());
+    }
+    (env.heard.iter().find(|(n, _)| n == written)).map(|(_, action)| action.clone())
+}
+
 /// Another component, drawn where this one names it (RFC-0017 §3).
 fn draw(env: &mut Env, el: &Element, part: &Composed) -> Result<Vec<Node>, RenderError> {
     let mut props = Vec::new();
+    let mut heard = Vec::new();
+    let mut extra = std::collections::BTreeMap::new();
+    // It is drawn again whole when what it is given changes, so nothing in it is bound.
+    let binding = std::mem::replace(&mut env.binding, false);
     for attr in &el.attrs {
         let Some((prop, ty)) = part.props.iter().find(|(p, _)| p.name == attr.name) else {
+            if let Some((_, name)) = part.extra(&attr.name) {
+                if let Some(attr) = chosen(env, attr)?
+                    && let Some(value) = attr_value(env, attr)?
+                    && !(is_flag(&name) && value == "false")
+                {
+                    let value = if is_flag(&name) { String::new() } else { value };
+                    extra.insert(name, value);
+                }
+                continue;
+            }
             return Err(RenderError::UnknownProp(attr.name.clone()));
         };
-        // A wired event is not markup.
         if matches!(ty, Ty::Event(_)) {
+            heard.extend(action(env, &attr.value).map(|a| (prop.name.clone(), a)));
             continue;
         }
         if let Some(attr) = chosen(env, attr)? {
@@ -817,7 +1086,17 @@ fn draw(env: &mut Env, el: &Element, part: &Composed) -> Result<Vec<Node>, Rende
         }
         props.push((slot, Value::Content(nodes)));
     }
-    tree_with(&part.component, &part.imported, &props)
+    env.binding = binding;
+    if let Some((prop, _)) = part.props.iter().find(|(_, ty)| *ty == Ty::Attrs) {
+        let passed = props.iter().position(|(name, _)| *name == prop.name);
+        let mut all = match passed.map(|i| props.remove(i)) {
+            Some((_, Value::Attrs(all))) => all,
+            _ => Default::default(),
+        };
+        all.extend(extra);
+        props.push((&prop.name, Value::Attrs(all)));
+    }
+    tree_heard(&part.component, &part.imported, &props, heard)
 }
 
 /// The value an attribute gives a prop of type `ty`.
@@ -828,6 +1107,7 @@ fn given(env: &Env, attr: &Attr, ty: &Ty) -> Result<Value, RenderError> {
         other => other,
     };
     Ok(match v {
+        "none" | "nothing" if *ty == Ty::Attrs => Value::Attrs(Default::default()),
         "none" | "nothing" if *ty == Ty::Content => Value::Content(Vec::new()),
         "none" | "nothing" => Value::None,
         "true" => Value::Bool(true),
