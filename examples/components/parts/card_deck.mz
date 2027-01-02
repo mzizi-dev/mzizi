@@ -1,0 +1,129 @@
+## A stack of cards to go through, with a swipe, two buttons or the arrow keys. The front one is
+## in reach and the next two show behind it. It goes round, and never moves by itself.
+##
+## Before any script runs, and without one, it is a row of the same cards that scrolls sideways.
+component card_deck
+  import deck
+  import icon
+
+  ## Names the deck for a screen reader, such as "Cities to explore".
+  prop label: text
+  ## The cards, the front one first.
+  prop card: list(content)
+  prop previous_label: text = "Previous card"
+  prop next_label: text = "Next card"
+  ## Where the reader is, with `{at}` and `{of}` in it.
+  prop words: text = "{at} of {of}"
+  ## What it says where there are no cards. Nothing is shown where this is empty too.
+  prop empty: text = ""
+  ## The card in front now, counted from 0.
+  prop on_changed: event(int)
+
+  state front: int = 0
+  ## Whether the page can answer. The cards stay a row until it can.
+  state stacked: bool = false
+
+  let count: int = card.length()
+  let many: bool = count > 1
+  let nothing_to_say: bool = count is 0 and empty is ""
+  let said: text = deck.in_words(words, front, count)
+
+  view
+    row
+      role = "group"
+      aria_roledescription = none when card is none else "carousel"
+      aria_label = label
+      slot = "card-deck"
+      hidden = nothing_to_say
+      ready = stack
+      swipe = swiped
+      when card is none
+        paragraph
+          slot = "card-deck-empty"
+          text = empty
+        end
+      else
+        row
+          slot = "card-deck-stack"
+          many = "true" when many
+          for each one in card at i
+            key = i
+            let name: text = deck.in_words(words, i, count)
+            let place: deck.place = deck.lies(i, front, count)
+            let away: bool = stacked and place is not deck.place.front
+            row
+              role = "group"
+              aria_roledescription = "slide"
+              aria_label = name
+              slot = "card-deck-card"
+              swiped = many
+              place = place when stacked
+              inert = away
+              one
+            end
+          end
+        end
+      end
+      when many
+        row
+          slot = "card-deck-nav"
+          live = ""
+          hidden = true
+          button
+            type = "button"
+            slot = "card-deck-turn"
+            aria_label = previous_label
+            tap = back
+            shortcut = "ArrowLeft"
+            icon
+              name = "chevron-left"
+            end
+          end
+          button
+            type = "button"
+            slot = "card-deck-turn"
+            aria_label = next_label
+            tap = forward
+            shortcut = "ArrowRight"
+            icon
+              name = "chevron-right"
+            end
+          end
+          paragraph
+            slot = "card-deck-count"
+            aria_live = "polite"
+            text = said
+          end
+        end
+      end
+    end
+  end
+
+  fn stack
+    stacked = many
+  end
+  fn back
+    turn(-1)
+  end
+  fn forward
+    turn(1)
+  end
+  fn swiped(pixels: int)
+    turn(deck.swiped(pixels))
+  end
+  fn turn(by: int)
+    let to = deck.turned_by(front, by, count)
+    when to is not front
+      front = to
+      emit on_changed(to)
+    end
+  end
+
+  contract
+    slot is "card-deck"
+    previous_label is "Previous card"
+    next_label is "Next card"
+    words is "{at} of {of}"
+    uses icon
+  end
+end component card_deck

@@ -1,11 +1,9 @@
-## The ticket card of an event, drawn: the tickets, how many, and the button that sends it. It
-## is a form, so a person can choose, type a number and send it with no script.
+## The ticket card of an event, whole: which ticket, how many, what it comes to, and the button
+## that sends it. It is a form, so a person can choose, type a number and send it with no script.
+## What can be chosen, how many and what it costs are in `registration.mz`, and this calls them.
 ##
-## It only draws. What can be chosen, how many and what it comes to are in `registration.mz`,
-## and an app passes the `screen` those rules worked out. A page that answers a press without
-## going back to the server carries those rules too, and finds each place to change by its
-## `data-bind`.
-##
+## In a page it remembers the choice, answers a tap with no trip to the server, and says each
+## change to a screen reader. Its stepper and its total are only there for a page that can answer.
 ## The registry's ticket card (`mzizi-registration-card`) is the same card in Rust, and its
 ## stylesheet draws this one.
 component registration_card
@@ -23,41 +21,50 @@ component registration_card
     get
   end
 
-  ## The level of the card's heading on the page it is on.
-  enum heading_level
-    second
-    third
-    fourth
-  end
-
-  prop screen: registration.screen
+  prop given: registration.props
+  ## The id of the ticket chosen already. The first that can be had, unless it is given.
+  prop selected: option(text)
+  prop quantity: option(int)
   prop title: text = "Registration"
-  prop helper: option(text)
-  prop problem: option(text)
+  prop helper: text = ""
+  ## What is wrong, from the server.
+  prop problem: text = ""
   prop tickets_label: text = "Tickets"
   prop quantity_label: text = "Quantity"
   prop fewer_label: text = "One fewer"
   prop more_label: text = "One more"
   prop total_label: text = "Total"
-  prop action: option(text)
+  prop action: text = ""
   prop method: send_by = post
-  prop level: heading_level = second
+  ## The level of the title's heading, 2 to 4.
+  prop level: int = 2
   prop id: text = "registration"
-  ## What the page's script needs: the address of the rules, and what the app passed them.
-  prop core_src: option(text)
-  prop core_props: option(text)
+  ## Another ticket, or another number.
+  prop on_change: event(registration.choice)
+  ## The person wants what the card holds.
+  prop on_send: event(registration.choice)
+
+  state kept: registration.choice = registration.start(given, selected, quantity)
+  state said: text = ""
+
+  let now: registration.screen = registration.shown(given, kept)
+  let amount: text = when now.total is none
+    ""
+  else
+    now.total.words
+  end
+
+  let high: bool = level <= 2
+  let low: bool = level > 3
 
   view
     form
       slot = "mzizi-registration-card"
-      action = none when action is none else action
+      action = none when action is "" else action
       method = method
       aria_labelledby = "{id}-title"
-      aria_describedby = none when problem is none else "{id}-error"
-      core = "registration"
-      core_src = none when core_src is none else core_src
-      core_props = none when core_props is none else core_props
-      on_submit = "send"
+      aria_describedby = none when problem is "" else "{id}-error"
+      submit = send
       row
         slot = "registration-head"
         mark
@@ -81,28 +88,28 @@ component registration_card
         end
         row
           slot = "registration-words"
-          when level is second
+          when high
             heading
               slot = "registration-title"
               id = "{id}-title"
               text = title
             end
           end
-          when level is third
+          when level is 3
             heading_3
               slot = "registration-title"
               id = "{id}-title"
               text = title
             end
           end
-          when level is fourth
+          when low
             heading_4
               slot = "registration-title"
               id = "{id}-title"
               text = title
             end
           end
-          when helper is none
+          when helper is ""
             nothing
           else
             paragraph
@@ -112,7 +119,7 @@ component registration_card
           end
         end
       end
-      when problem is none
+      when problem is ""
         nothing
       else
         paragraph
@@ -122,15 +129,15 @@ component registration_card
           text = problem
         end
       end
-      when screen.empty is none
+      when now.empty is none
         group
           slot = "registration-tiers"
-          disabled = screen.still
+          disabled = now.still
           legend
             slot = "registration-legend"
             text = tickets_label
           end
-          for each tier in screen.tiers
+          for each tier in now.tiers
             key = tier.id
             caption
               slot = "registration-tier"
@@ -141,8 +148,7 @@ component registration_card
                 required = true
                 checked = tier.chosen
                 disabled = tier.closed
-                on_change = "choose"
-                bind = "checked:tiers.{tier.at}.chosen"
+                change = choose
               end
               mark
                 slot = "registration-tier-text"
@@ -181,8 +187,8 @@ component registration_card
               variant = "secondary"
               size = "icon"
               aria_label = fewer_label
-              on_click = "take"
-              bind = "disabled:!canTake"
+              tap = take
+              disabled = false when now.can_take else true
               live = ""
               hidden = true
               drawing
@@ -208,13 +214,12 @@ component registration_card
               type = "number"
               name = "quantity"
               inputmode = "numeric"
-              min = screen.min
-              max = screen.max
-              value = screen.quantity
+              min = now.min
+              max = now.max
+              value = now.quantity
               required = true
-              disabled = false when screen.can_count else true
-              on_change = "set"
-              bind = "value:quantity max:max"
+              disabled = false when now.can_count else true
+              change = set_to
             end
             button
               type = "button"
@@ -222,8 +227,8 @@ component registration_card
               variant = "secondary"
               size = "icon"
               aria_label = more_label
-              on_click = "add"
-              bind = "disabled:!canAdd"
+              tap = add
+              disabled = false when now.can_add else true
               live = ""
               hidden = true
               drawing
@@ -255,13 +260,13 @@ component registration_card
           end
           mark
             slot = "registration-total-amount"
-            bind = "text:total.text"
+            text = amount
           end
         end
       else
         paragraph
           slot = "registration-none"
-          text = screen.empty
+          text = now.empty
         end
       end
       button
@@ -269,20 +274,47 @@ component registration_card
         slot = "button"
         variant = "default"
         size = "lg"
-        aria_busy = "true" when screen.sending
-        disabled = false when screen.can_send else true
-        text = screen.send
+        aria_busy = "true" when now.sending
+        disabled = false when now.can_send else true
+        text = now.send
       end
       mark
         slot = "registration-said"
         role = "status"
-        bind = "text:say"
+        text = said
       end
+    end
+  end
+
+  fn choose(tier: text)
+    take_in(registration.choose(given, kept, tier))
+  end
+  fn add
+    take_in(registration.step_by(given, kept, 1))
+  end
+  fn take
+    take_in(registration.step_by(given, kept, -1))
+  end
+  fn set_to(number: text)
+    take_in(registration.set_number(given, kept, registration.typed(number)))
+  end
+  fn take_in(came: registration.outcome)
+    said = came.say otherwise ""
+    when came.news is registration.news.changed
+      kept = came.choice
+      emit on_change(came.choice)
+    end
+  end
+  fn send
+    said = ""
+    when registration.submit(given, kept).news is registration.news.sent
+      emit on_send(kept)
     end
   end
 
   contract
     slot is "mzizi-registration-card"
+    quantity_label is "Quantity"
     title is "Registration"
     every glyph path not_empty
   end

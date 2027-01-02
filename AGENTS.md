@@ -30,7 +30,7 @@ tied the arms, and the ~7B open-weight model did worse in Mzizi on all three met
 run has not happened; [`benchmarks/READINESS.md`](./benchmarks/READINESS.md) says what it still
 waits on. Report results as they fell. "Designed for" is fine; "faster" or "better" is not.
 Do not write or accept a commit message, PR description, or comment that implies otherwise — "compiles to Rust" (only a
-`service`, a `program`, a `module` and a `component` lower, each in the narrow form the tracker gives: a component to a library that returns markup; and most of Tier 2 and Tier 3 does not exist: modules only in RFC-0014's Wave 1 form, and no standard library or concurrency), "the benchmark shows", "production
+`service`, a `program`, a `module` and a `component` lower, each in the narrow form the tracker gives: a component to a library that returns markup and answers what a person did; and most of Tier 2 and Tier 3 does not exist: modules only in RFC-0014's Wave 1 form, and no standard library or concurrency), "the benchmark shows", "production
 ready" are all false today and this project treats overclaiming as a defect class, not a
 style nit. State what is tested (`cargo test`, gated in CI) separately from what is designed
 (the RFCs). Where an RFC and the code disagree, **the code is the fact** — see
@@ -51,7 +51,7 @@ for it in the commit message against that standing decision.
 
 ```bash
 cd compiler
-cargo test                                                              # 761 tests (895 in the workspace)
+cargo test                                                              # 771 tests (906 in the workspace)
 cargo run --features driver --bin mz-driver -- check          ../primitives/button.mz
 cargo run --features driver --bin mz-driver -- check --agent  ../examples/connectivity_bar.mz    # NDJSON for an agent
 cargo run --features driver --bin mz-driver -- check --agent  ../primitives                      # every .mz under a directory, one summary line
@@ -81,7 +81,8 @@ The `secret scan` job (gitleaks), the `lowering` job (`mz build` of `examples/re
 then `cargo test` and one request over a socket against the generated package, and
 `mzprobe verify` of the backend tasks B1 to B5 against their references, and `mz run`
 of every example program with its output diffed against `examples/<name>.expected`, and
-`benchmarks/perf/run.sh --check-only`; it fetches `axum` and `tokio` from crates.io), the `supply chain` workflow (`supply-chain.yml`:
+a component built for WebAssembly and called by
+`scripts/part-in-a-page.mjs`, and `benchmarks/perf/run.sh --check-only`; it fetches `axum` and `tokio` from crates.io), the `supply chain` workflow (`supply-chain.yml`:
 `cargo deny check` against [`deny.toml`](./deny.toml), and zizmor over the workflows), the org's required workflows (Semgrep,
 dependency review, a lockfile audit and a release version check, which run on every pull
 request from outside this repo), and the lint gate (`lint.yml`: actionlint, JSON validity, prettier, markdownlint,
@@ -101,7 +102,7 @@ for f in ../primitives/*.mz; do
   echo "checking $f"
   cargo run --quiet --features driver --bin mz-driver -- check "$f"
 done
-for f in ../examples/*.mz ../examples/components/*/*_card.mz ../primitives/*.mz; do
+for f in ../examples/*.mz $(grep -l '^component ' ../examples/components/*/*.mz) ../primitives/*.mz; do
   echo "evaluating $f"
   cargo run --quiet --features driver --bin mz-driver -- contract "$f"
 done

@@ -36,11 +36,13 @@ use crate::text::{FLOAT_OPS_RUNTIME, OPS_RUNTIME};
 mod collections;
 pub mod component;
 mod control;
+mod door;
 mod errors;
 mod library;
 mod manifest;
 mod project;
 mod records;
+pub use door::Door;
 pub use project::{ProjectLowerError, lower_library, lower_project};
 
 /// The generated package, as `(relative path, contents)` pairs.

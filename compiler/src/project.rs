@@ -132,6 +132,39 @@ pub struct ComponentSource {
     pub file: String,
     /// For each line of the module, the place in that file it was written for.
     pub spans: Vec<Span>,
+    /// The module's lines, from 1, that stand as they do in the component, columns and all.
+    pub exact: BTreeSet<u32>,
+    /// What its door for a host that is not Rust needs to know.
+    pub door: crate::run::Door,
+}
+
+impl ComponentSource {
+    /// Move a diagnostic from the module to where the component wrote it. In a line that stands
+    /// there as it is, the column and the fix hold too.
+    fn place(&self, d: &mut crate::diagnostic::Diagnostic) {
+        let place = |span: Span| {
+            let written = self.spans.get((span.start_line as usize).wrapping_sub(1));
+            let exact = span.start_line == span.end_line && self.exact.contains(&span.start_line);
+            match written {
+                Some(at) if exact => (
+                    Span {
+                        start_line: at.start_line,
+                        end_line: at.start_line,
+                        ..span
+                    },
+                    true,
+                ),
+                Some(at) => (*at, false),
+                None => (span, false),
+            }
+        };
+        d.fix = (d.fix.take()).and_then(|fix| match place(fix.span) {
+            (span, true) => Some(Fix { span, ..fix }),
+            _ => None,
+        });
+        d.span = place(d.span).0;
+        d.file.clone_from(&self.file);
+    }
 }
 
 fn flat_name(name: &str) -> bool {
@@ -1386,6 +1419,11 @@ fn inspect_entry(entry: &Path) -> io::Result<(Option<Arc<Part>>, ProjectInspecti
         let module = match crate::run::component::module(component, &part.imported) {
             Ok(module) => module,
             Err(refused) => {
+                if component.has_code() {
+                    let unread = crate::live::unchecked(&refused, &file.file);
+                    inspection.issues.push(ProjectIssue::Diagnostic(unread));
+                    return Ok((Some(entry), inspection));
+                }
                 // It checks; it is a build of it that stops here.
                 inspection.refused = Some((file.file, refused));
                 return Ok((Some(entry), inspection));
@@ -1406,6 +1444,8 @@ fn inspect_entry(entry: &Path) -> io::Result<(Option<Arc<Part>>, ProjectInspecti
             ComponentSource {
                 file: file.file,
                 spans: module.spans,
+                exact: module.exact,
+                door: module.door,
             },
         );
         written.push(SourceFile {
@@ -1430,17 +1470,79 @@ fn inspect_entry(entry: &Path) -> io::Result<(Option<Arc<Part>>, ProjectInspecti
     for issue in &mut inspection.issues {
         if let Some(source) = sources.get(issue.file()) {
             let mut d = issue.diagnostic();
-            let line = (d.span.start_line as usize).saturating_sub(1);
-            d.span = source.spans.get(line).copied().unwrap_or(d.span);
-            d.file.clone_from(&source.file);
-            d.fix = None;
+            source.place(&mut d);
             *issue = ProjectIssue::Diagnostic(d);
         }
     }
+    said_once(&mut inspection.issues);
     inspection.issues.extend(found.into_iter().filter(
         |i| matches!(i, ProjectIssue::Diagnostic(d) if sources.values().any(|s| s.file == d.file)),
     ));
     Ok((Some(entry), inspection))
+}
+
+/// The code of a component is in several functions of its module (a `let` is in each that reads
+/// it), and what is wrong with it is one mistake: keep the first report of each.
+fn said_once(issues: &mut Vec<ProjectIssue>) {
+    // A line of the component's own, before the name that the whole component answers with.
+    let mut at: BTreeMap<(String, String), Span> = BTreeMap::new();
+    for issue in issues.iter() {
+        let place = at
+            .entry((issue.file().to_string(), issue.message()))
+            .or_insert(issue.span());
+        if issue.span().start_line > place.start_line {
+            *place = issue.span();
+        }
+    }
+    issues.retain(|i| {
+        let key = (i.file().to_string(), i.message());
+        if at.get(&key) == Some(&i.span()) {
+            at.remove(&key);
+            return true;
+        }
+        false
+    });
+}
+
+/// What is wrong in the code of a component that imports nothing and has no other error: the
+/// check of the module it becomes ([`crate::run::component`]), said where the component has it.
+pub(crate) fn code_errors(
+    component: &crate::ast::Component,
+    file: &str,
+) -> Vec<crate::diagnostic::Diagnostic> {
+    let imported = crate::resolve::Imported::default();
+    let module = match crate::run::component::module(component, &imported) {
+        Ok(module) => module,
+        Err(refused) => return vec![crate::live::unchecked(&refused, file)],
+    };
+    let name = format!("{}.mz", component.name);
+    let source = ComponentSource {
+        file: file.to_string(),
+        spans: module.spans,
+        exact: module.exact,
+        door: module.door,
+    };
+    let mut inspection = inspect(Project {
+        entry: name.clone(),
+        files: vec![SourceFile {
+            file: name.clone(),
+            name: component.name.clone(),
+            kind: FileKind::Module,
+            source: module.source,
+            imports: Vec::new(),
+        }],
+        diagnostics: Vec::new(),
+        components: BTreeMap::from([(name, source.clone())]),
+    });
+    for issue in &mut inspection.issues {
+        let mut d = issue.diagnostic();
+        source.place(&mut d);
+        *issue = ProjectIssue::Diagnostic(d);
+    }
+    said_once(&mut inspection.issues);
+    (inspection.issues.iter())
+        .map(ProjectIssue::diagnostic)
+        .collect()
 }
 
 /// What a component can name and draw, from the modules and the checked components loaded with

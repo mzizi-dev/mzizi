@@ -10,7 +10,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::ast::{Component, Element};
+use crate::ast::{CodeLine, Component, Element, Worked};
 use crate::hash::{Hash, sha256};
 
 /// One IR node. Leaf data lives in `fields`; structure lives in `children`.
@@ -221,10 +221,21 @@ pub fn lower(component: &Component, store: &mut Store) -> Hash {
         children.push(store.put(record));
     }
 
+    // A state, a `let` and a `fn`'s code are hashed as their words: the spaces between them and
+    // the notes beside them mean nothing (RFC-0017 §11). A component with none hashes as before.
+    for (kind, worked) in (component.states.iter().map(|s| ("state", s)))
+        .chain(component.lets.iter().map(|l| ("let", l)))
+    {
+        children.push(store.put(lower_worked(kind, worked)));
+    }
+
     for p in &component.props {
         let mut node = Node::leaf("prop", Some(&p.name)).field("type", p.ty.to_string());
         if p.has_default {
             node = node.field("has_default", "true");
+        }
+        for (name, _) in &p.allow {
+            node = node.child(store.put(Node::leaf("allow", Some(name))));
         }
         children.push(store.put(node));
     }
@@ -241,6 +252,14 @@ pub fn lower(component: &Component, store: &mut Store) -> Hash {
     // so a `retry` that emitted a different variant left the component's identity alone.
     for f in &component.fns {
         let mut node = Node::leaf("fn", Some(f));
+        if let Some(h) = (component.handlers.iter())
+            .find(|h| &h.name == f && (h.param.is_some() || !h.only_emits))
+        {
+            if let Some((name, _, ty)) = &h.param {
+                node = node.field("takes", format!("{name}: {ty}"));
+            }
+            node = node.field("code", code(&h.lines));
+        }
         for e in component.emits.iter().filter(|e| &e.in_fn == f) {
             let mut emit = Node::leaf("emit", Some(&e.target));
             if let Some((arg, _)) = &e.arg {
@@ -287,6 +306,20 @@ pub fn lower(component: &Component, store: &mut Store) -> Hash {
     hash
 }
 
+/// The lines of a program, without notes and with each space between two words as one.
+fn code(lines: &[CodeLine]) -> String {
+    (lines.iter())
+        .filter(|l| !l.text.trim_start().starts_with("##"))
+        .map(|l| l.text.split_whitespace().collect::<Vec<_>>().join(" "))
+        .filter(|l| !l.is_empty())
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+fn lower_worked(kind: &'static str, worked: &Worked) -> Node {
+    Node::leaf(kind, Some(&worked.name)).field("code", code(&worked.lines))
+}
+
 fn lower_element(el: &Element, store: &mut Store) -> Hash {
     let mut node = Node::leaf("element", Some(&el.tag));
     for attr in &el.attrs {
@@ -298,6 +331,9 @@ fn lower_element(el: &Element, store: &mut Store) -> Hash {
         node = node.field(key, attr.canonical_value());
     }
     let mut children = Vec::new();
+    for worked in &el.lets {
+        children.push(store.put(lower_worked("let", worked)));
+    }
     for child in &el.children {
         children.push(lower_element(child, store));
     }

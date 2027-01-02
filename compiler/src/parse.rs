@@ -11,8 +11,8 @@
 //!   are newline-terminated, the next line is always a valid resynchronization point.
 
 use crate::ast::{
-    Attr, Component, Element, Emit, EnumDecl, FieldDecl, PropDecl, RecordDecl, TypeExpr, TypeKind,
-    Variant,
+    Attr, CodeLine, Component, Element, Emit, EnumDecl, FieldDecl, Handler, PropDecl, RecordDecl,
+    TypeExpr, TypeKind, Variant, Worked,
 };
 use crate::contract::{Clause, Contract, PREDICATE_WORDS, Predicate, Subject};
 use crate::diagnostic::{Confidence, Diagnostic, Span};
@@ -186,6 +186,9 @@ pub fn parse_program(src: &str, file: &str) -> (Option<Program>, Vec<Diagnostic>
         skipped: Vec::new(),
         too_deep: false,
         contents: Vec::new(),
+        content_lists: Vec::new(),
+        extras: Vec::new(),
+        source: src.lines().collect(),
     };
     let component = p.parse_file();
     let program = match p.service.take() {
@@ -255,7 +258,7 @@ struct Open {
     line: u32,
 }
 
-struct Parser {
+struct Parser<'s> {
     tokens: Vec<Token>,
     pos: usize,
     file: String,
@@ -275,9 +278,16 @@ struct Parser {
     /// The component's `content` props. One of these names alone on a view line places what
     /// the caller passed, and opens no block (RFC-0017 §3).
     contents: Vec<String>,
+    /// Its `list(content)` props: inside a `for each` over one, the name it binds places one.
+    content_lists: Vec<String>,
+    /// Its `attrs` props: one of these names alone in an element puts what the caller added there
+    /// (RFC-0017 §4).
+    extras: Vec<String>,
+    /// The file's lines, for the code in a component, which a module's check reads as written.
+    source: Vec<&'s str>,
 }
 
-impl Parser {
+impl Parser<'_> {
     fn peek(&self) -> &Tok {
         &self.tokens[self.pos.min(self.tokens.len() - 1)].kind
     }
@@ -681,6 +691,9 @@ impl Parser {
             view: None,
             fns: Vec::new(),
             emits: Vec::new(),
+            states: Vec::new(),
+            lets: Vec::new(),
+            handlers: Vec::new(),
             broken: Vec::new(),
             contract: None,
         };
@@ -757,12 +770,30 @@ impl Parser {
                     Ok(pr) => {
                         if pr.ty == "content" {
                             self.contents.push(pr.name.clone());
+                        } else if pr.ty == "list(content)" {
+                            self.content_lists.push(pr.name.clone());
+                        } else if pr.ty == "attrs" {
+                            self.extras.push(pr.name.clone());
                         }
                         component.props.push(pr);
                     }
                     Err(Some(name)) => component.broken.push(name),
                     Err(None) => {}
                 },
+                Tok::Ident(word)
+                    if matches!(word.as_str(), "state" | "let")
+                        && matches!(
+                            self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                            Some(Tok::Ident(_) | Tok::Keyword(_))
+                        ) =>
+                {
+                    match self.parse_worked(&word) {
+                        Ok(w) if word == "state" => component.states.push(w),
+                        Ok(w) => component.lets.push(w),
+                        Err(Some(name)) => component.broken.push(name),
+                        Err(None) => {}
+                    }
+                }
                 Tok::Keyword("view") => {
                     self.bump();
                     stack.push(Open {
@@ -779,22 +810,7 @@ impl Parser {
                         self.close_unclosed_view(&mut stack);
                     }
                 }
-                Tok::Keyword("fn") => {
-                    self.bump();
-                    let mut fname = String::new();
-                    if let Some((name, _)) = self.ident() {
-                        component.fns.push(name.clone());
-                        fname = name.clone();
-                        stack.push(Open {
-                            kind: BlockKind::Fn,
-                            name,
-                            line: self.peek_span().start_line,
-                        });
-                    }
-                    self.recover_line();
-                    let mut emits = self.parse_fn_body(&mut stack, &fname);
-                    component.emits.append(&mut emits);
-                }
+                Tok::Keyword("fn") => self.parse_handler(&mut stack, &mut component),
                 Tok::Keyword("contract") => {
                     self.bump();
                     stack.push(Open {
@@ -832,7 +848,7 @@ impl Parser {
                         &self.file,
                         span,
                         format!(
-                            "{} cannot start a line inside `component {}` — expected one of import, use, enum, record, prop, view, fn, contract, end",
+                            "{} cannot start a line inside `component {}` — expected one of import, use, enum, record, prop, state, let, view, fn, contract, end",
                             describe(&other), component.name
                         ),
                     ));
@@ -1339,6 +1355,24 @@ impl Parser {
                 });
             }
         }
+        let mut allow = Vec::new();
+        if matches!(self.peek(), Tok::Ident(w) if w == "allow") && ty == "attrs" {
+            let at = self.peek_span();
+            self.bump();
+            while let Tok::Str(written) = self.peek().clone() {
+                let span = self.peek_span();
+                self.bump();
+                allow.push((written, span));
+            }
+            if allow.is_empty() {
+                self.diags.push(Diagnostic::error(
+                    "MZ0305",
+                    &self.file,
+                    at,
+                    "`allow` names what an app can add: `allow \"id\" \"aria-*\"`, or leave it out for the usual ones",
+                ));
+            }
+        }
         self.expect_line_end(&format!("`prop {name}: {ty}`"));
 
         self.recover_line();
@@ -1349,6 +1383,7 @@ impl Parser {
             has_default,
             default,
             default_span,
+            allow,
         })
     }
 
@@ -1497,59 +1532,280 @@ impl Parser {
         })
     }
 
-    /// A `fn` body. Statements are not modelled (RFC-0001 §7.1) except `emit`, which the
-    /// resolver checks against the event props (RFC-0008 §5).
-    fn parse_fn_body(&mut self, stack: &mut Vec<Open>, fn_name: &str) -> Vec<Emit> {
-        let depth = stack.len();
+    /// A line of the file, as code.
+    fn code_line(&self, number: u32) -> CodeLine {
+        let text = (self.source.get(number as usize - 1)).map_or("", |l| l.trim_end());
+        CodeLine {
+            number,
+            text: text.to_string(),
+        }
+    }
+
+    /// The code starting at this token: lines to the end of the one where every block it opens
+    /// has closed. They are a program's, so what the lexer says of them is dropped, and the
+    /// module a component becomes reports what is wrong in them ([`crate::run::component`]).
+    fn code(&mut self, out: &mut Vec<CodeLine>) {
+        let first = self.peek_span().start_line;
+        let mut last = first;
+        let mut open = 0usize;
+        loop {
+            last = last.max(self.peek_span().start_line.min(self.source.len() as u32));
+            open += self.opens_on_line();
+            self.recover_line();
+            self.skip_newlines();
+            if open == 0 || self.at_eof() {
+                break;
+            }
+            if matches!(self.peek(), Tok::Keyword("end")) {
+                open -= 1;
+            }
+        }
+        out.extend((first..=last).map(|n| self.code_line(n)));
+        self.skipped.push((first, last));
+    }
+
+    /// How many blocks this line opens: `when`, `match`, `for` and `while`, where a value starts
+    /// too (`let x = when …`), and not in `else when`.
+    fn opens_on_line(&self) -> usize {
+        let line = self.tokens[self.pos.min(self.tokens.len() - 1)..]
+            .iter()
+            .take_while(|t| !matches!(t.kind, Tok::Newline | Tok::Eof));
+        let mut before = None;
+        let mut opens = 0;
+        for token in line {
+            let word = match &token.kind {
+                Tok::Keyword(k) => Some(*k),
+                Tok::Ident(w) if w == "while" => Some("while"),
+                _ => None,
+            };
+            if before != Some("else")
+                && matches!(word, Some("when" | "match" | "for" | "while"))
+                && !(word == Some("when") && before == Some("case"))
+            {
+                opens += 1;
+            }
+            before = word;
+        }
+        opens
+    }
+
+    /// `state front: int = 0` and `let shown: text = …` (RFC-0017 §11).
+    fn parse_worked(&mut self, word: &str) -> Result<Worked, Option<String>> {
+        self.bump();
+        let example = match word {
+            "state" => "state open: bool = false",
+            _ => "let total: int = price * count",
+        };
+        let Some((name, span)) = self.ident() else {
+            let at = self.peek_span();
+            self.diags.push(Diagnostic::error(
+                "MZ0719",
+                &self.file,
+                at,
+                format!(
+                    "`{word}` needs a name of its own, found {}: write `{example}`",
+                    describe(self.peek())
+                ),
+            ));
+            self.recover_line();
+            return Err(None);
+        };
+        if !matches!(self.peek(), Tok::Colon) {
+            let at = self.peek_span();
+            self.diags.push(Diagnostic::error(
+                "MZ0719",
+                &self.file,
+                at,
+                format!("`{word} {name}` needs its type: write it as `{example}`"),
+            ));
+            self.recover_line();
+            return Err(Some(name));
+        }
+        self.bump();
+        let Some(ty) = self.parse_type(&format!("`{word} {name}:`")) else {
+            self.recover_line();
+            return Err(Some(name));
+        };
+        if !matches!(self.peek(), Tok::Equals) {
+            let at = self.peek_span();
+            self.diags.push(Diagnostic::error(
+                "MZ0719",
+                &self.file,
+                at,
+                format!("`{word} {name}: {ty}` needs a value: end it with `= <value>`"),
+            ));
+            self.recover_line();
+            return Err(Some(name));
+        }
+        let mut lines = Vec::new();
+        self.code(&mut lines);
+        Ok(Worked {
+            name,
+            span,
+            ty,
+            lines,
+        })
+    }
+
+    /// `fn <name>` or `fn <name>(<control>: <type>)`, its statements, then `end`.
+    fn parse_handler(&mut self, stack: &mut Vec<Open>, component: &mut Component) {
+        self.bump();
+        let Some((name, span)) = self.ident() else {
+            self.recover_line();
+            stack.push(Open {
+                kind: BlockKind::Fn,
+                name: String::new(),
+                line: self.peek_span().start_line,
+            });
+            self.parse_fn_body(stack, "", &mut Vec::new());
+            return;
+        };
+        component.fns.push(name.clone());
+        let mut param = None;
+        if matches!(self.peek(), Tok::LParen) {
+            self.bump();
+            if let Some((held, at)) = self.ident()
+                && matches!(self.peek(), Tok::Colon)
+            {
+                self.bump();
+                if let Some(ty) = self.parse_type(&format!("`{held}:`")) {
+                    param = Some((held, at, ty));
+                }
+            }
+            if param.is_some() && matches!(self.peek(), Tok::RParen) {
+                self.bump();
+            } else if !matches!(self.peek(), Tok::Newline | Tok::Eof) || param.is_none() {
+                let at = self.peek_span();
+                self.diags.push(Diagnostic::error(
+                    "MZ0719",
+                    &self.file,
+                    at,
+                    format!("`fn {name}` takes what its control holds, and that alone: write `fn {name}(value: text)`, or `fn {name}` with nothing after it"),
+                ));
+                self.recover_line();
+            }
+        }
+        if !matches!(self.peek(), Tok::Newline | Tok::Eof) {
+            let at = self.peek_span();
+            self.diags.push(Diagnostic::error(
+                "MZ0719",
+                &self.file,
+                at,
+                format!("`fn {name}` in a component gives nothing back, so nothing stands after it — what it does is change a `state` or `emit`"),
+            ));
+        }
+        stack.push(Open {
+            kind: BlockKind::Fn,
+            name: name.clone(),
+            line: span.start_line,
+        });
+        self.recover_line();
+        let mut lines = Vec::new();
+        let (mut emits, only_emits) = self.parse_fn_body(stack, &name, &mut lines);
+        component.emits.append(&mut emits);
+        component.handlers.push(Handler {
+            name,
+            span,
+            param,
+            lines,
+            only_emits,
+        });
+    }
+
+    /// A `fn` body, to the `end` that closes it: its lines as written, and the `emit`s among
+    /// them, which the resolver checks against the event props (RFC-0008 §5). The other
+    /// statements are a program's (RFC-0017 §11).
+    fn parse_fn_body(
+        &mut self,
+        stack: &mut Vec<Open>,
+        fn_name: &str,
+        lines: &mut Vec<CodeLine>,
+    ) -> (Vec<Emit>, bool) {
         let mut emits = Vec::new();
-        while !self.at_eof() && stack.len() >= depth {
+        let mut only_emits = true;
+        let mut open = 0usize;
+        loop {
             self.skip_newlines();
             if self.at_eof() {
                 break;
             }
-            if matches!(self.peek(), Tok::Keyword("end")) {
+            if matches!(self.peek(), Tok::Keyword("end")) && open == 0 {
                 self.parse_end(stack);
-                if stack.len() < depth {
-                    break;
-                }
-                continue;
+                break;
             }
-            if matches!(self.peek(), Tok::Keyword("emit")) {
+            // `contract`, `view` or `prop` here: an `end` is missing, and the block's own
+            // report says so at the end of the file.
+            if self.at_declaration_word() {
                 let at = self.peek_span();
-                self.bump();
-                match self.ident() {
-                    Some((target, target_span)) => {
-                        let mut arg = None;
-                        if matches!(self.peek(), Tok::LParen) {
-                            self.bump();
-                            if let Some((value, span, _)) = self.value_spanned() {
-                                arg = Some((value, span));
-                            }
-                            if matches!(self.peek(), Tok::RParen) {
-                                self.bump();
-                            }
-                        }
-                        emits.push(Emit {
-                            in_fn: fn_name.to_string(),
-                            target,
-                            target_span,
-                            arg,
-                        });
-                    }
-                    None => self.diags.push(Diagnostic::error(
-                        "MZ0405",
-                        &self.file,
-                        at,
-                        format!(
-                            "`emit` needs an event prop's name, found {}",
-                            describe(self.peek())
-                        ),
-                    )),
+                self.diags.push(Diagnostic::error(
+                    "MZ0204",
+                    &self.file,
+                    at,
+                    format!(
+                        "{} cannot appear inside `fn {fn_name}`, so the `fn` was never closed — add an `end` before this line",
+                        describe(self.peek())
+                    ),
+                )
+                .with_fix(
+                    Span::single(at.start_line, 1, 0),
+                    "end\n".repeat(open + 1),
+                    Confidence::Guess,
+                ));
+                stack.pop();
+                break;
+            }
+            let number = self.peek_span().start_line;
+            lines.push(self.code_line(number));
+            match self.peek() {
+                Tok::Keyword("emit") => emits.extend(self.parse_emit(fn_name)),
+                Tok::Doc(_) => {}
+                Tok::Keyword("end") => open -= 1,
+                _ => {
+                    only_emits = false;
+                    open += self.opens_on_line();
                 }
             }
+            self.skipped.push((number, number));
             self.recover_line();
         }
-        emits
+        (emits, only_emits)
+    }
+
+    /// `emit <event>` or `emit <event>(<value>)`.
+    fn parse_emit(&mut self, fn_name: &str) -> Option<Emit> {
+        let at = self.peek_span();
+        self.bump();
+        let Some((target, target_span)) = self.ident() else {
+            self.diags.push(Diagnostic::error(
+                "MZ0405",
+                &self.file,
+                at,
+                format!(
+                    "`emit` needs an event prop's name, found {}",
+                    describe(self.peek())
+                ),
+            ));
+            return None;
+        };
+        let mut arg = None;
+        let mut worked_out = false;
+        if matches!(self.peek(), Tok::LParen) {
+            self.bump();
+            arg = self.value_spanned().map(|(value, span, _)| (value, span));
+            // More than one value is an expression, which the module's check reads.
+            worked_out = !(matches!(self.peek(), Tok::RParen)
+                && matches!(
+                    self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                    Some(Tok::Newline | Tok::Eof | Tok::Doc(_))
+                ));
+        }
+        Some(Emit {
+            in_fn: fn_name.to_string(),
+            target,
+            target_span,
+            arg: arg.filter(|_| !worked_out),
+            worked_out,
+        })
     }
 
     /// Elements inside a `view` or a nested element, until the matching `end`.
@@ -1618,6 +1874,7 @@ impl Parser {
                 attrs: Vec::new(),
                 children: Vec::new(),
                 else_children: None,
+                lets: Vec::new(),
             });
         }
 
@@ -1722,13 +1979,34 @@ impl Parser {
             }
         }
         self.recover_line();
+        // `for each c in cards at i`: the two words after the list are one thing, its place.
+        if tag == "for"
+            && let [_, _, at, place] = attrs.as_mut_slice()
+            && at.name.is_empty()
+            && at.value == "at"
+            && place.name.is_empty()
+        {
+            place.name = "at".to_string();
+            attrs.remove(2);
+        }
+        // What it binds is content when the list is a list of it.
+        let places = match attrs.as_slice() {
+            [each, source, ..] if tag == "for" && self.content_lists.contains(&source.value) => {
+                Some(each.value.clone())
+            }
+            _ => None,
+        };
+        let outside = self.contents.len();
+        self.contents.extend(places);
 
         stack.push(Open {
             kind: BlockKind::Element,
             name: tag.clone(),
             line: span.start_line,
         });
-        self.element_body(stack, tag, span, attrs)
+        let element = self.element_body(stack, tag, span, attrs);
+        self.contents.truncate(outside);
+        element
     }
 
     /// `match` used to be accepted silently as an element named `match` with its subject as
@@ -1780,11 +2058,20 @@ impl Parser {
         self.skipped.push((span.start_line, last));
     }
 
-    /// The `content` prop this line places, when that is what it does: its name alone.
+    /// Whether this line is a `let` with a name after it.
+    fn works_out(&self) -> bool {
+        matches!(self.peek(), Tok::Ident(w) if w == "let")
+            && matches!(
+                self.tokens.get(self.pos + 1).map(|t| &t.kind),
+                Some(Tok::Ident(_) | Tok::Keyword(_))
+            )
+    }
+
+    /// The `content` or `attrs` prop this line places, when that is what it does: its name alone.
     fn places_content(&self) -> Option<String> {
         match self.peek() {
             Tok::Ident(w)
-                if self.contents.contains(w)
+                if (self.contents.contains(w) || self.extras.contains(w))
                     && matches!(
                         self.tokens.get(self.pos + 1).map(|t| &t.kind),
                         Some(Tok::Newline | Tok::Eof | Tok::Doc(_)) | None
@@ -1812,7 +2099,7 @@ impl Parser {
             Tok::Keyword("end") => LineKind::Closes,
             Tok::Keyword("match") => LineKind::Match,
             Tok::Keyword("when" | "for") => LineKind::Opens,
-            _ if self.places_content().is_some() => LineKind::Leaf,
+            _ if self.places_content().is_some() || self.works_out() => LineKind::Leaf,
             // `name = value`, and `name value` missing its `=` (`MZ0406`), are attributes.
             Tok::Ident(_) if matches!(next, Some(Tok::Equals)) || self.at_missing_equals() => {
                 LineKind::Leaf
@@ -1948,6 +2235,7 @@ impl Parser {
     ) -> Option<Element> {
         let mut children = Vec::new();
         let mut else_children: Option<Vec<Element>> = None;
+        let mut lets = Vec::new();
         loop {
             self.skip_newlines();
             if self.at_eof() || self.unwinding {
@@ -1995,6 +2283,34 @@ impl Parser {
                 self.recover_line();
                 continue;
             }
+            if tag == "for" && self.works_out() {
+                let first = children.first().map(|c: &Element| c.span);
+                if let Ok(worked) = self.parse_worked("let") {
+                    if first.is_some() {
+                        self.diags.push(Diagnostic::error(
+                            "MZ0719",
+                            &self.file,
+                            worked.span,
+                            format!("`let {}` comes before the elements of its `for each`, after the `key`", worked.name),
+                        ));
+                    }
+                    lets.push(worked);
+                }
+                continue;
+            }
+            if let Some(name) = self.places_content().filter(|n| self.extras.contains(n)) {
+                let span = self.peek_span();
+                self.recover_line();
+                attrs.push(Attr {
+                    name: crate::ast::EXTRA.to_string(),
+                    value: name,
+                    span,
+                    segments: vec![span],
+                    guard: None,
+                    otherwise: Vec::new(),
+                });
+                continue;
+            }
             // `name = value` is an attribute; anything else opens a child element.
             let is_attr = matches!(self.peek(), Tok::Ident(_))
                 && matches!(
@@ -2037,6 +2353,7 @@ impl Parser {
             attrs,
             children,
             else_children,
+            lets,
         })
     }
 

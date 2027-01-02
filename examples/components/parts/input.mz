@@ -1,0 +1,16 @@
+## A single line of writing.
+component input
+  prop class: text = ""
+  prop attributes: attrs allow "id" "title" "lang" "dir" "aria-*" "data-*" "type" "name" "value" "placeholder" "required" "disabled" "readonly" "min" "max" "step" "minlength" "maxlength" "pattern" "autocomplete" "inputmode" "enterkeyhint" "list" "form" "checked"
+  view
+    entry
+      slot = "input"
+      portal = "https://mzizi.dev/components/input"
+      attributes
+    end
+  end
+  contract
+    slot is "input"
+    render contains "https://mzizi.dev/components/input"
+  end
+end component input

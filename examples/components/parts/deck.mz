@@ -1,0 +1,55 @@
+## The rules under a deck of cards: which card is in front, where the others lie behind it, and
+## how far a swipe has to go. It goes round in both directions and never moves by itself.
+module deck
+
+  ## Where a card lies. `front` is the only one in reach. `next` and `after` show behind it,
+  ## `waiting` is further back, out of sight, and `turned` has just left or comes back next.
+  public enum place
+    front
+    next
+    after
+    waiting
+    turned
+  end
+
+  ## "2 of 5": which card this is, counted from 0.
+  public fn in_words(words: text, card: int, count: int): text
+    return words.replace("\{at\}", by = "{card + 1}").replace("\{of\}", by = "{count}")
+  end fn in_words
+
+  ## The card in front after one that turns `by` cards on, or back when it is below 0.
+  public fn turned_by(shown: int, by: int, count: int): int
+    return (shown + by + count) % count.max(1)
+  end fn turned_by
+
+  ## How many cards a swipe turns: none under 40 pixels. What goes to the left makes room for
+  ## the next one.
+  public fn swiped(pixels: int): int
+    when pixels <= -40
+      return 1
+    end
+    when pixels >= 40
+      return -1
+    end
+    return 0
+  end fn swiped
+
+  ## Where `card` lies when `shown` is in front of `count`.
+  public fn lies(card: int, shown: int, count: int): place
+    let depth = (card + count - shown) % count.max(1)
+    when depth is 0
+      return place.front
+    end
+    when count > 2 and depth is count - 1
+      return place.turned
+    end
+    when depth is 1
+      return place.next
+    end
+    when depth is 2
+      return place.after
+    end
+    return place.waiting
+  end fn lies
+
+end module deck

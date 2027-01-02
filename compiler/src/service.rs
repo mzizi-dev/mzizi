@@ -635,6 +635,9 @@ pub fn type_scope(service: &Service) -> Component {
         view: None,
         fns: Vec::new(),
         emits: Vec::new(),
+        states: Vec::new(),
+        lets: Vec::new(),
+        handlers: Vec::new(),
         broken: Vec::new(),
         contract: None,
     }

@@ -72,6 +72,10 @@ pub fn outline(component: &Component) -> String {
             out.push_str(" = ");
             out.push_str(value);
         }
+        for (i, (name, _)) in p.allow.iter().enumerate() {
+            out.push_str(if i == 0 { " allow" } else { "" });
+            out.push_str(&format!(" \"{name}\""));
+        }
         out.push('\n');
     }
 

@@ -33,11 +33,13 @@ pub mod collections;
 pub mod contract;
 pub mod diagnostic;
 pub mod expr;
+pub mod extra;
 pub mod harness;
 pub mod hash;
 pub mod intern;
 pub mod ir;
 pub mod lex;
+pub mod live;
 pub mod lower;
 pub mod numbers;
 pub mod outline;
@@ -62,7 +64,12 @@ fn front_end_program(
     src: &str,
     file: &str,
 ) -> (Option<parse::Program>, Vec<diagnostic::Diagnostic>) {
-    front_end_by(src, file, &|component| resolve::resolve(component, file))
+    let (program, mut diagnostics) =
+        front_end_by(src, file, &|component| resolve::resolve(component, file));
+    if let Some(program) = &program {
+        code_of(program, &mut diagnostics, file);
+    }
+    (program, diagnostics)
 }
 
 /// [`front_end_program`], for a component whose imports have been read.
@@ -116,6 +123,20 @@ fn front_end_by(
     });
     diagnostics.extend(resolved);
     (program, diagnostics)
+}
+
+/// What is wrong in a component's code, when nothing else is wrong with it and the text of one
+/// file is all it needs: one that imports is checked with what it imports
+/// ([`project::inspect_path`]).
+fn code_of(program: &parse::Program, diagnostics: &mut Vec<diagnostic::Diagnostic>, file: &str) {
+    let clean = !diagnostics.iter().any(|d| d.severity == Severity::Error);
+    if let parse::Program::Component(c) = program
+        && clean
+        && c.has_code()
+        && c.imports.is_empty()
+    {
+        diagnostics.extend(project::code_errors(c, file));
+    }
 }
 
 /// [`front_end_program`], for callers that handle components only.

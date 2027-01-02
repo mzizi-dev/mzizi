@@ -1,19 +1,20 @@
 # RFC-0017 — Rendering a component: the element tree, typed props, and a test oracle
 
-**Status:** draft for review. Waves 0 to 2 and the lowering (§10) are built (§9); every other wave is design.
+**Status:** draft for review. Waves 0 to 3, the lowering (§10) and what answers a person (§11) are built (§9); §5 is design.
 **Author:** the machine author (Claude), for the owner, on issue
 [#153](https://github.com/mzizi-dev/mzizi/issues/153) (stream N2 UI core).
 **Scope:** the first six of #153's ten UI language gaps, in the order the first static primitives
 meet them: the element tree (U1), children and slots (U2), pass-through attributes (U3), explicit raw
 output (U5), a render as a test oracle (U7), and typed props (U9, confirmed in Wave 0).
-Event handlers, local state, callbacks that return content and the browser attach point (#153 gaps
-4, 5, 6 and 9) are out of scope and have rows in the tracker.
+§11 adds event handlers and local state (gaps 4 and 5, U4 and U6). Callbacks that return content and
+a part that reads the browser itself (gaps 6 and 9) are out of scope and have rows in the tracker.
 
-**Nothing here is a claim that a component runs in a browser.** Wave 0 turns a component's `view`
-into a markup string in a library function and in tests, and §10 lowers the same view to a Rust
-library that returns that string. There is no Workers, browser or WebAssembly target of Mzizi's own:
-a Rust program compiles the library for where it runs. Mzizi stays labelled Phase 0
-until the owner changes `CHARTER.md`.
+**What has run, and where.** Wave 0 turns a component's `view` into a markup string in a library
+function and in tests, and §10 lowers the same view to a Rust library that returns that string. §11
+builds that library as a WebAssembly module a page's script calls. CI calls one from Node.js; no test
+here opens a browser, and the script that joins a module to a page is the registry's
+(`mzizi-core.ts`), not this repository's. Mzizi stays labelled Phase 0 until the owner changes
+`CHARTER.md`.
 
 ## 0. What is already there
 
@@ -36,7 +37,11 @@ Decisions, each with the failure it removes:
    and `version` (`span`), `control` (`button`), `link` (`a`), `heading` (`h2`), `heading_3`,
    `heading_4`, `paragraph` (`p`), `items` (`ul`), `steps` (`ol`), `item` (`li`), `article`,
    `section`, `time`, `form`, `group` (`fieldset`), `legend`, `entry` (`input`), `drawing` (`svg`)
-   and `path`. A word not in the table is an error, never a guessed
+   and `path`. §11's work added the elements a browser gives behaviour to (`details`, `summary`,
+   `dialog`, `progress`, `output`, `textarea`, `select`, `option`, `option_group`), a page's own
+   (`navigation`, `header`, `footer`, `aside`, `heading_1`, `strong`, `emphasis`, `figure_caption`),
+   the eight of a table (`table`, `table_row`, `table_cell`, …) and four drawings (`drawing_title`,
+   `circle`, `rectangle`, `line`). A word not in the table is an error, never a guessed
    `div` (a model that invents an element word gets a refusal, not wrong markup). The table grows
    one word at a time, with a test, as components need it.
 2. **Attribute names.** `slot` and `portal` are `data-slot` and `data-portal`; `source` is `src`;
@@ -45,8 +50,9 @@ Decisions, each with the failure it removes:
    form, time and drawing names the table in `compiler/src/render.rs` lists (`action`, `method`,
    `min`, `max`, `step`, `inputmode`, `pattern`, `datetime`, `fill`, `stroke`, `d`, …), with
    `view_box` as `viewBox` and `for_id` as `for`, because `for` is a keyword; `aria_x` is
-   `aria-x`; any other word is `data-<word>` with `_` as `-`. `tap` and `change` are event wires,
-   not markup, and are left out (U4). An attribute whose value is an absent `option` is omitted.
+   `aria-x`; any other word is `data-<word>` with `_` as `-`. HTML has some names twice, once as an
+   element, and there the attribute is `form_id`, `list_id` or `option_label`. `tap`, `change`, `input`, `submit`,
+   `swipe` and `ready` are event wires (§11). An attribute whose value is an absent `option` is omitted.
 3. **`text` is the element's first child**, escaped; child elements follow it.
 4. **Escaping is total and happens once, at serialisation.** Text nodes and attribute values both
    escape `&`, `<`, `>`, `"` and `'` as decimal references (`&#38;` …), the form the registry's
@@ -106,7 +112,8 @@ rule, resolved against the props before the element table, so a prop can never b
 or the reverse: the prop's name wins over a tag's. The unnamed form is a prop called `children`. Because
 `slot = "…"` already means the `data-slot` attribute, named slots are `content` props, not a second
 word. A caller supplies content as a node list in the library API, and as markup to a lowered
-component.
+component. `list(content)` is as many as the app has, each placed by the name its `for each` binds, alone
+on a line; the `key` of such a loop is its place (`for each one in cards at i`, `key = i`).
 
 ### 3.2 One component inside another
 
@@ -177,7 +184,8 @@ end component confirm_bar
 
   Inside one that has no `content` prop, anything is `MZ0718`, and so is every other misplacement.
 
-- **Its events are left out of the markup**, as `tap` is (U4).
+- **Its events are the outer component's to answer** (§11): `on_tap = on_send` names a `fn` or an
+  event of the outer one. A component that answers a person by itself is not drawn inside another.
 
 | Code     | Level | What                                                                                                  |
 | -------- | ----- | ----------------------------------------------------------------------------------------------------- |
@@ -188,14 +196,36 @@ Each component is checked once, before those that draw it, and what is wrong in 
 its own file. The name is the whole of the link: which version of `button.mz` a project holds is the
 registry's business, as it is for a module.
 
-## 4. Pass-through attributes (U3) — designed, not built
+## 4. Attributes an app adds (U3) — built
 
-RFC-roots-renderer's rule is that the render path takes the contract's props only. Proposal,
-contract first: a component that accepts extra attributes declares it, and the contract then lists
-what is allowed: `prop attributes: attrs allow "aria-*" "data-*" "id"`. A name outside the allow
-list is a render error, so a pass-through is never an open door for `onclick` or `style`. Values are
-escaped like any other attribute. Without the declaration, extra attributes are
-`RenderError::UnknownProp`, as in Wave 0.
+An app gives a part an `id` to link to, an `aria-describedby`, a `data-*` its own script reads. A
+component that takes them says so, and says which:
+
+```mz
+prop more: attrs
+prop rest: attrs allow "id" "aria-*" "placeholder"
+```
+
+The prop's name alone on a line inside an element adds them to that element, and to one only.
+
+- **With no `allow`** it takes `id`, `title`, `lang`, `dir`, `aria-*` and `data-*`. A name that is
+  not among those allowed is left out of the markup, as an address a browser would run is (§1.1).
+- **What an app can never add**, allowed or not: a name that begins with `on`, `style`, `class`, an
+  address (`href`, `src`, …), and what the page's script reads (`data-on-*`, `data-core*`,
+  `data-bind`, `data-live`, `data-key`, `data-swipe`, `data-clock`). Each gives a part a behaviour or a look its
+  author did not write. To name one after `allow` is `MZ0720`.
+- **What the component writes wins** over the same name from an app.
+- **Inside another component**, an attribute that is none of a part's props goes to its `attrs` prop
+  when that takes it: `aria_label = "Close"` on `button`. `rest = rest` passes an app's on.
+- Values are escaped as any other, and written in the order of their names. In a lowered component the
+  prop is a map from text to text.
+
+| Code     | Level | What                                                                                           |
+| -------- | ----- | ---------------------------------------------------------------------------------------------- |
+| `MZ0720` | error | an `attrs` prop placed nowhere, twice or outside an element; a second one; a name not an app's |
+
+`compiler/src/extra.rs` holds the rule once for the checker and the renderer, and once in Mzizi for the
+lowered component; a test holds the two to the same answers.
 
 ## 5. Explicit raw output (U5) — designed, not built
 
@@ -220,7 +250,8 @@ aria_orientation = none when decorative else "vertical" when axis is vertical
 ```
 
 `<value> when <condition> [else <value> when <condition>]… [else <value>]`. A condition is a `when`
-element's: `<name>` (a `bool`), `not <name>`, or `<name> is <variant or none>`. The first link
+element's: `<name>` (a `bool`), `not <name>`, `<name> is <variant or none>`, `<name> is <literal or
+name>` for a text, an `int` or an enum, or `<name> in <list>` for a list of them. The first link
 whose condition holds is the attribute's value; with no plain final `else`, the attribute is
 absent when none holds, and `none` as a value omits it. `text = …` takes the same form. The checker
 reads every condition and every value (`MZ0707`, `MZ0708`, `MZ0711`, `MZ0712`); an `else` with no
@@ -290,7 +321,8 @@ another **by its name**, after one `import` line. §3.2 is what that became.
 | 2d   | One component inside another, by its name (§3.2)                                     | U2         | built, `compiler/tests/component_lowering.rs`, `primitives/confirm_bar.mz` |
 | 2b   | `for each`, record, list and float props, flags, checked addresses                   | U1, U8, U9 | built, `compiler/tests/component_lowering.rs`                              |
 | 2c   | Lowering to a Rust library (§10)                                                     | P3         | built, `compiler/src/run/component.rs`                                     |
-| 3    | `attrs` pass-through with an allow list                                              | U3         | designed                                                                   |
+| 3    | `attrs`: what an app adds (§4)                                                       | U3         | built, `compiler/src/extra.rs`, `compiler/tests/live.rs`                   |
+| 5    | `state`, `let`, `fn` and what wires them (§11)                                       | U4, U6     | built, `compiler/src/live.rs`, `compiler/tests/live.rs`                    |
 | 4    | `raw` on `style`, from a `css` value                                                 | U5         | designed                                                                   |
 
 ## 10. Lowering a component
@@ -338,12 +370,114 @@ the component's.
 
 **Refused, with the line, and exit 1:** an element word that is neither in the table nor imported; a
 type, a variant or an import named like one of the module's public names (`props`, `markup`, `html`, `defaults`); a
-variant that is a word a program reads first (`and`, `or`, `try`, `let`, …); and a prop called `self`. **Left out without a word, as the renderer
-leaves them out:** event wires (`tap`, `change`) and a component's `fn`s (U4). A component library is
-markup: what answers a tap is still written in the app.
+variant that is a word a program reads first (`and`, `or`, `try`, `let`, …); and a prop called `self`. What a component with a `state` or a `fn` has
+besides is §11.
 
 **A checked component can trap** only where a program can: an `int` that overflows or divides by
 zero in a view's arithmetic panics in the caller's process, naming the component's line.
 
-**What this does not claim.** No component runs in a browser by itself, none is installed from the
-registry, and no comparison here is the charter's measurement.
+**What this does not claim.** None of these is installed from the registry, and no comparison here is
+the charter's measurement.
+
+## 11. What answers a person (U4, U6) — built
+
+A component can remember, and answer a tap, a key, a typed value or a swipe. Three words do it, and
+what stands after each is a program's (RFC-0013), checked and lowered as one.
+
+```mz
+component counter
+  prop label: text
+  prop on_changed: event(int)
+
+  ## What it remembers while it is on a page.
+  state count: int = 0
+  ## Worked out again when what it reads changes.
+  let words: text = "{label}: {count}"
+
+  view
+    row
+      slot = "counter"
+      button
+        tap = add
+        text = "One more"
+      end
+      paragraph
+        aria_live = "polite"
+        text = words
+      end
+    end
+  end
+
+  fn add
+    count = count + 1
+    emit on_changed(count)
+  end
+end component counter
+```
+
+- **`state <name>: <type> = <expression>`** starts from the props, or from a `let` that reads only those.
+- **`let <name>: <type> = <expression>`** is worked out from props, states and the `let`s before it. An
+  expression may take several lines and may call a public `fn` of an imported module, which is where a
+  component's rules belong. At the start of a `for each`, after its `key`, a `let` is worked out for
+  each item.
+- **`fn`** holds statements. It changes states and tells the app with `emit`. It may take one value: what
+  the control holds, as `text`, an `int` or one of an enum's names. What is not such a value, a letter in
+  a number field, is no answer and changes nothing. A line may call another `fn` of the component; one
+  that only others call takes any type, and a page cannot call it.
+- **`for each c in cards at i`** gives each item's place, from 0.
+
+**Wires.** `tap`, `change`, `input` and `submit` on an element name a `fn`, or an event of the component
+that the app then hears. `swipe` and `ready` stand on the first element: how far a finger went, in pixels
+to the right, and that the page can answer now. Without a script a component is what its states start as,
+so `ready` is where a part leaves the form that works without one. `swiped = true` marks what moves under the
+finger, and `shortcut = "ArrowLeft"` presses a button from the keyboard.
+
+**What the page does.** It never works out markup. Every attribute and text that reads a state is
+**bound**: after each answer the page sets those values again, in the order the markup has them, and touches
+nothing else, so a person's focus and what they were typing stay. Where a `when`, a `for each` or a
+component inside reads a state, what elements there are can change, and then, only when they do, what is
+inside the first element is drawn again. `compiler/tests/live.rs` holds every component it has to one rule: the
+markup a page patches is the markup drawn afresh for the same state.
+
+**What is refused**, as `MZ0719`, because a page could not do it: a view of several elements, or a
+`when` round them, in a component with a state; the app's own `content` beside elements that come and go,
+since the page does not have that content a second time; a text that changes in an element with other
+elements in it; and a component that answers by itself drawn inside another, because only the app knows
+where its rules are. Take that one as `content`.
+
+**Lowered (§10)**, a component with a state has, besides `defaults` and `html`:
+
+| For Rust                                 | Gives                                                           |
+| ---------------------------------------- | --------------------------------------------------------------- |
+| `start(&props) -> State`                 | what it remembers before anybody touches it                     |
+| a function for each `fn` and wired event | an `Answer`: the state now, and each event with what it tells   |
+| `html_at(&props, &state)`                | the markup for a state                                          |
+| `shown_at(&props, &state)`               | the bound values, and a text that differs where the elements do |
+
+**For a page**, the library also has `draw` and `step`, which take and give JSON, and with the feature
+`page` it is a WebAssembly module of its own, with no import, that exports `alloc`, `step` and `done`:
+
+```sh
+mz build card_deck.mz --out card_deck --lib
+cd card_deck
+cargo rustc --release --features page --crate-type cdylib --target wasm32-unknown-unknown
+```
+
+`step` takes `{"props", "state", "action": {"do", "value"}}`, where no `state` means the start and no
+`action` means only to look, and answers `{"view": {"v": […]}, "state", "html"?, "event", "with", "then"?,
+"say"}`. `html` is there when elements changed, `then` when one tap told the app several things. `draw`
+with `"src"`, the module's address, writes on the first element what a script needs to begin
+(`data-core`, `data-core-src`, `data-core-props`). Props have their names as JavaScript writes them, and a
+prop that is not the component's goes to its `attrs` prop.
+
+**Compared with the registry, on 2027-01-02 and not kept here:** thirteen parts written in Mzizi drew what
+their Rust versions draw, 400 random sets of props each, but for what ties a part to its script and three
+differences that are known (the ticket card's total is there from the start, its hidden buttons start
+switched off where they should be, and a deck with nothing to say is an empty hidden element). The card
+deck and the ticket card were then taken through 1,040 steps beside the registry's own, with the registry's page
+script changed to take `with`, `then`, `html` and `ready`, in jsdom, which is not a browser: the markup,
+the fields and what the app heard were the same after each. Ten of them are in `examples/components/`.
+
+**Open.** The registry's script does not take those four yet. A `render` clause draws a component as it
+starts, and is `MZ0605` where a `state` or a `let` calls a function. Nothing here reads the time, asks a server or
+calls a browser's own interface (K6, P9, U12).

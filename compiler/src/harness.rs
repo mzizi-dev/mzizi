@@ -303,6 +303,50 @@ const MAPS: &str = "program maps\n\n  fn main\n    var stock: map(text, int) = [
 const MAPS_OUT: &str = "[\"fig\": 4, \"pear\": 2]\n0\n[\"a\", \"b\"]\nfig: 4\npear: 2\n";
 const OPTIONS: &str = include_str!("../embedded/examples/options.mz");
 const OPTIONS_OUT: &str = include_str!("../embedded/examples/options.expected");
+const LIVE: &str = r#"component counter
+  prop label: text
+  prop on_changed: event(int)
+  state count: int = 0
+  let words: text = "{label}: {count}"
+  view
+    row
+      slot = "counter"
+      button
+        tap = add
+        text = "One more"
+      end
+      paragraph
+        aria_live = "polite"
+        text = words
+      end
+    end
+  end
+  fn add
+    count = count + 1
+    emit on_changed(count)
+  end
+  contract
+    slot is "counter"
+  end
+end component counter
+"#;
+
+const ADDED: &str = r#"component field
+  prop name: text
+  prop more: attrs allow "id" "aria-*" "placeholder"
+  view
+    entry
+      slot = "field"
+      name = name
+      more
+    end
+  end
+  contract
+    slot is "field"
+  end
+end component field
+"#;
+
 const COMPONENT: &str = include_str!("../embedded/primitives/badge.mz");
 const SERVICE: &str = "service t\n  route r\n    get \"/r\"\n    respond 200\n  end\n  contract\n    example get \"/r\" status is 200\n  end\nend service t\n";
 
@@ -408,10 +452,42 @@ pub const FEATURES: &[Feature] = &[
             "component <name>\n  import <component or module>\n  prop …\n  view\n    …\n  end\n  contract\n    …\n  end\nend component <name>",
             "<imported component>\n  <its prop> = <value>\n  <what fills its content prop>\nend",
         ],
-        teach: "A component is a UI unit: props, records and enums, a view, and a contract block that `mz contract` evaluates against the component's own declarations. A component checks, has an outline, IR and hash (`mz outline`, `mz ir`, `mz hash`), and lowers with `mz build <file.mz> --out <dir> --lib` to a Rust library (RFC-0017 §10): `defaults(…)` takes the props an app must pass and returns the rest at their defaults, and `html(&props)` returns the markup, with every value escaped and an address a browser would run left out. Event wires do not lower yet. One component draws another: `import button` under its first line, then `button` as an element, with an attribute for each of that component's props (`label = cancel_label`, `variant = button.button_variant.ghost`) and, when it has one `content` prop, what is inside it as that content; when it has several, each child is named after the one it fills. A prop's type is checked, one left out has its default, and an attribute that is not a prop is an error. `button.mz` is beside this file and holds `component button`. An `import <module>` line right after the component's first line gives it that module's public records and enums, for props: `prop screen: registration.screen`. A `content` prop is what the caller drew, placed by its name alone on a line. `disabled`, `checked`, `required`, `hidden` and the like take a bool and are there or not. A `{…}` in a view string holds a path or `int` arithmetic (`+ - * / %`, parentheses, `min`, `max`; RFC-0017 §6). An attribute may be conditional: `role = \"none\" when decorative else \"separator\"`, with `else … when …` links, and absent when no guard holds and there is no plain `else` (RFC-0017 §6, tracker U10); `none` as a value omits it. Its full harness entry, with its grammar and codes, is a later slice; its codes are on the pending list.",
+        teach: "A component is a UI unit: props, records and enums, a view, and a contract block that `mz contract` evaluates against the component's own declarations. A component checks, has an outline, IR and hash (`mz outline`, `mz ir`, `mz hash`), and lowers with `mz build <file.mz> --out <dir> --lib` to a Rust library (RFC-0017 §10): `defaults(…)` takes the props an app must pass and returns the rest at their defaults, and `html(&props)` returns the markup, with every value escaped and an address a browser would run left out. What a component remembers and how it answers a person are the entry `state`. One component draws another: `import button` under its first line, then `button` as an element, with an attribute for each of that component's props (`label = cancel_label`, `variant = button.button_variant.ghost`) and, when it has one `content` prop, what is inside it as that content; when it has several, each child is named after the one it fills. A prop's type is checked, one left out has its default, and an attribute that is not a prop is an error. `button.mz` is beside this file and holds `component button`. An `import <module>` line right after the component's first line gives it that module's public records and enums, for props: `prop screen: registration.screen`. A `content` prop is what the caller drew, placed by its name alone on a line. `disabled`, `checked`, `required`, `hidden` and the like take a bool and are there or not. A `{…}` in a view string holds a path or `int` arithmetic (`+ - * / %`, parentheses, `min`, `max`; RFC-0017 §6). An attribute may be conditional: `role = \"none\" when decorative else \"separator\"`, with `else … when …` links, and absent when no guard holds and there is no plain `else` (RFC-0017 §6, tracker U10); `none` as a value omits it. Its full harness entry, with its grammar and codes, is a later slice; its codes are on the pending list.",
         types: "A prop of an imported component takes exactly its declared type; an `option(T)` prop also takes a `T` or `none`. An imported component's own enum or record is named `<component>.<name>`.",
         codes: &["MZ0717", "MZ0718"],
         examples: &[checked(COMPONENT)],
+    },
+    Feature {
+        name: "state",
+        kind: Kind::Declaration,
+        depth: Depth::Full,
+        rfc: "RFC-0017 §11",
+        grammar: &[
+            "state <name>: <type> = <expression>",
+            "let <name>: <type> = <expression>",
+            "fn <name>\n  <statements>\nend",
+            "fn <name>(<value>: <text, int or enum>)\n  <statements>\nend",
+            "tap = <fn or event>",
+            "for each <item> in <list> at <place>\n  key = <item>.<field>\n  let <name>: <type> = <expression>\n  …\nend",
+        ],
+        teach: "A component can remember, and answer a person. `state open: int = 0` is what it remembers while it is on a page; its value starts from the props. `let next: int = open + 1` is worked out from props, states and earlier `let`s, and changes with them; a `let` at the start of a `for each`, after its `key`, is worked out for each item. Both hold an expression of a program (RFC-0013), which may take several lines and may call a public `fn` of an imported module. A `fn` changes states (`open = to`) and tells the app (`emit on_pick(name)`), with the statements of a program, and a line may call another `fn` of the component. An element is wired with `tap`, `change`, `input` or `submit`, each naming a `fn` or an event prop; a `fn` that takes a value takes what the control holds, its `value`. The first element can also have `swipe = <fn>`, which takes how far it went in pixels to the right, and `ready = <fn>`, which runs once the page can answer. `swiped = true` marks what moves under the finger, and `shortcut = \"ArrowLeft\"` presses a button from the keyboard. Every attribute and text that reads a state is set again after each answer, and elements are drawn again only where a `when`, a `for each` or a component inside changes. `mz build --lib` writes `start`, one function for each `fn`, `html_at` and `shown_at` for Rust, and `step` and `draw` for a page, which the crate's `page` feature builds to WebAssembly. A component that has a state or a `fn` is not drawn inside another: take it as `content`.",
+        types: "`state` and `let` always say their type, which is any type a prop has but an event, `content` and `attrs`. What a wired `fn` takes is `text`, `int` or an enum; one that only another `fn` calls takes any type.",
+        codes: &["MZ0719", "MZ0707", "MZ0711"],
+        examples: &[checked(LIVE)],
+    },
+    Feature {
+        name: "attrs",
+        kind: Kind::Declaration,
+        depth: Depth::Full,
+        rfc: "RFC-0017 §4",
+        grammar: &[
+            "prop <name>: attrs",
+            "prop <name>: attrs allow \"<name>\" \"<start>-*\"",
+        ],
+        teach: "`prop more: attrs` lets an app add attributes of its own to one element, the one in which the prop's name stands alone on a line. It takes `id`, `title`, `lang`, `dir`, `aria-*` and `data-*`, or only what stands after `allow`. Any other name an app gives is left out, and so is what would run (`onclick`), restyle (`style`) or reach the page's script (`data-on-click`). An attribute the component writes itself wins. Where this component is drawn inside another, an attribute that is none of its props goes here: `aria_label = \"Close\"` on `button`.",
+        types: "A component has at most one `attrs` prop, it has no default, and it is placed once. To pass it on to a component inside, write `more = more` on that component.",
+        codes: &["MZ0720"],
+        examples: &[checked(ADDED)],
     },
     Feature {
         name: "service",
@@ -1211,6 +1287,22 @@ pub const CODES: &[Code] = &[
         &["component"],
         "something inside another component that it has no place for: it has no `content` prop, or has several and the line does not name one; also a module written as an element",
         "component t\n  import part\n  view\n    part\n      label = \"x\"\n      row\n      end\n    end\n  end\nend component t\n",
+    ),
+    code(
+        "MZ0719",
+        "RFC-0017 §11",
+        NONE,
+        &["component"],
+        "a `state`, a `let`, a `fn` or what a control is wired to, written in a way a page cannot do: no type or no value, a `fn` that takes what its control does not hold, `swipe` or `ready` not on the first element, or a component that answers a person drawn inside another",
+        "component t\n  state open = 0\n  view\n    row\n    end\n  end\nend component t\n",
+    ),
+    code(
+        "MZ0720",
+        "RFC-0017 §4",
+        NONE,
+        &["component"],
+        "the attributes an app adds: an `attrs` prop that no element places or more than one does, a second one, or a name after `allow` that is not an app's to add",
+        "component t\n  prop more: attrs allow \"style\"\n  view\n    row\n      more\n    end\n  end\nend component t\n",
     ),
     code(
         "MZ0808",

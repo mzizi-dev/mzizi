@@ -17,6 +17,26 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Added — a component remembers, and answers a person (#153)
+
+What 38 of version 5's 96 parts need to change while they are on a page, 37 to answer a tap, and 35 to
+take what an app adds ([RFC-0017](./design/RFC-0017-render.md) §4, §11).
+
+- **`state open: int = 0`**, **`let next: int = open + 1`** and **`fn`**, each with a program's expressions and statements, in a component. `tap`, `change`, `input`, `submit`, `swipe` and `ready` wire an element to a `fn` or to an event. A `fn` may take what its control holds and may call another.
+- **`mz build --lib`** writes a Rust function for each `fn`, `start`, `html_at` and `shown_at`, and, for a page, `draw` and `step`, which take and give JSON. With the feature `page` the library is a WebAssembly module with no import. The page sets the values that changed and draws elements again only where they come and go.
+- **`prop more: attrs`** is what an app adds to one element, from a list a component can make shorter or longer, and never an `onclick`, a `style` or what the page's script reads (U3).
+- **In a view:** `for each c in cards at i` gives the place of each; a `let` at the start of a loop is worked out for each item; `when a is b` compares texts, numbers and enums, and `when v in list` asks a list; `list(content)` is as much content as the app has.
+- **29 element words** (`dialog`, `details`, `select`, `textarea`, `progress`, `table`, `navigation`, `circle`, …) and the names their attributes have (U14).
+- **New codes:** `MZ0719`, something a page cannot do; `MZ0720`, attributes an app cannot add. Both are in the language harness, with `state` and `attrs`.
+- **Ten parts written whole in Mzizi:** the ticket card, which now answers by itself, and nine in `examples/components/parts/`. They drew and answered as the registry's Rust parts do, in a comparison RFC-0017 §11 reports and this repository does not keep.
+
+- **The compiler as a library:** `live` and `extra` are new modules, `ast::Component` has `states`, `lets` and `handlers`, `ast::Element` has `lets`, and `render::Value` has `Attrs`.
+
+### Changed — the ticket card's props (#153)
+
+- `examples/components/registration/registration_card.mz` takes the tickets (`given`) and works out the rest, where it took the `screen` an app had worked out. `registration.typed` reads a number somebody typed.
+- `mz check` says where a component that checks would stop a build, where it said "checked 0 project files".
+
 ### Added — one component draws another, by its name (#153)
 
 The owner's answer to [RFC-0017](./design/RFC-0017-render.md)'s second open question (2027-01-01), and

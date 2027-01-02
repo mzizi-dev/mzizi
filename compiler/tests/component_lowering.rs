@@ -231,6 +231,249 @@ component names
 end component names
 "#;
 
+/// What a component remembers, works out and lets an app add, drawn as it starts.
+const KNOB: &str = r#"component knob
+  prop label: text
+  prop off: bool = false
+  prop on_tap: event(none)
+  prop more: attrs
+  view
+    button
+      slot = "knob"
+      type = "button"
+      aria_label = label when off
+      tap = on_tap
+      more
+      text = label
+    end
+  end
+  contract
+    slot is "knob"
+    render with label = "x" contains "data-slot"
+  end
+end component knob
+"#;
+
+/// The elements a browser gives behaviour to, and the names their attributes have in HTML.
+const WORDS: &str = r#"component words
+  prop wide: int = 3
+  prop on: bool = true
+  view
+    section
+      navigation
+        aria_label = "Main"
+      end
+      header
+        heading_1
+          text = "One"
+        end
+      end
+      aside
+        strong
+          text = "a"
+        end
+        emphasis
+          text = "b"
+        end
+      end
+      details
+        open = on
+        summary
+          text = "More"
+        end
+      end
+      button
+        command = "show-modal"
+        command_for = "sure"
+        popover_target = "menu"
+        popover_action = "toggle"
+        text = "Open"
+      end
+      row
+        id = "menu"
+        popover = "auto"
+      end
+      dialog
+        id = "sure"
+        closed_by = "any"
+        open = false when on else true
+      end
+      progress
+        value = wide
+        max = 10
+      end
+      output
+        for_id = "x"
+      end
+      textarea
+        rows = wide
+        cols = 20
+        minlength = 1
+        spellcheck = "false"
+        text = "a<b"
+      end
+      select
+        name = "pick"
+        multiple = on
+        form_id = "f"
+        option_group
+          option_label = "Group"
+          option
+            value = wide
+            selected = on
+            text = "Three"
+          end
+        end
+      end
+      entry
+        list_id = "l"
+        enterkeyhint = "go"
+        accept = "image/*"
+      end
+      table
+        table_caption
+          text = "T"
+        end
+        table_head
+          table_row
+            table_heading
+              scope = "col"
+              colspan = wide
+              text = "H"
+            end
+          end
+        end
+        table_body
+          table_row
+            table_cell
+              rowspan = 2
+              text = "C"
+            end
+          end
+        end
+        table_foot
+        end
+      end
+      figure
+        figure_caption
+          text = "F"
+        end
+      end
+      drawing
+        drawing_title
+          text = "A chart"
+        end
+        circle
+          cx = 1
+          cy = 2
+          r = wide
+          fill_opacity = 0.5
+        end
+        rectangle
+          x = 1
+          y = 2
+          rx = 3
+          ry = 4
+          transform = "rotate(45)"
+        end
+        line
+          x1 = 1
+          y1 = 2
+          x2 = 3
+          y2 = 4
+          opacity = 0.5
+          stroke_dasharray = "1 2"
+        end
+      end
+      button
+        shortcut = "Escape"
+        swiped = on
+        data_x_y = "z"
+        text = "Close"
+      end
+      footer
+      end
+    end
+  end
+end component words
+"#;
+
+/// It is drawn by both, and `knob` in it takes what it does not know as an attribute.
+const LIVING: &str = r#"component living
+  import knob
+  record card
+    field name: text
+    field size: int
+  end
+  prop cards: list(card)
+  prop marked: list(text)
+  prop panel: list(content)
+  prop rest: attrs allow "id" "title" "data-*"
+  prop most: int = 2
+  prop on_send: event(none)
+  state front: int = 0
+  state said: text = "He's <here>"
+  state wanted: text = ""
+  let next: int = front + 1
+  let words: text = "{next} of {most}"
+  let first: bool = front is 0
+  view
+    section
+      slot = "living"
+      swipe = by
+      title = "mine"
+      rest
+      for each c in cards at i
+        key = c.name
+        let place: text = "{i + 1}. {c.name}"
+        knob
+          label = place
+          aria_controls = "panel-{i}"
+          data_marked = "yes" when c.name in marked else "no"
+          off = true when c.size is most
+        end
+        button
+          value = c.name
+          aria_pressed = "true" when c.name is wanted else "false"
+          data_same = "" when c.size is most
+          tap = choose
+          text = place
+        end
+      end
+      for each one in panel at i
+        key = i
+        let shown: bool = i is front
+        row
+          id = "panel-{i}"
+          hidden = false when shown else true
+          one
+        end
+      end
+      paragraph
+        aria_live = "polite"
+        text = words
+      end
+      mark
+        text = said
+      end
+      knob
+        label = "Send"
+        on_tap = on_send
+      end
+    end
+  end
+  fn choose(name: text)
+    wanted = name
+  end
+  fn by(pixels: int)
+    front = front + pixels
+  end
+  contract
+    slot is "living"
+  end
+end component living
+"#;
+
 /// Components made of others, in the order they use each other. One is called what the lowered
 /// module calls a value of its own.
 const PARTS: [(&str, &str); 6] = [
@@ -521,6 +764,12 @@ fn rust(krate: &str, types: &Tables, ty: &Ty, v: &Value) -> String {
             format!("{} {{ {} }}", typed(name), fields.join(", "))
         }
         (Ty::Enum(name), Value::Variant(v)) => format!("{}::{}", typed(name), named(v)),
+        (Ty::Attrs, Value::Attrs(given)) => {
+            let given: Vec<String> = (given.iter())
+                .map(|(n, v)| format!("({n:?}.to_string(), {v:?}.to_string())"))
+                .collect();
+            format!("[{}].into_iter().collect()", given.join(", "))
+        }
         (Ty::Content, Value::Content(nodes)) => {
             format!("{krate}::Markup {{ html: {:?}.into() }}", to_html(nodes))
         }
@@ -538,7 +787,12 @@ fn required(c: &Component, types: &Tables) -> Vec<(String, Ty)> {
         .iter()
         .filter(|p| p.default.is_none())
         .map(|p| (p.name.clone(), types.props[&p.name].clone()))
-        .filter(|(_, ty)| !matches!(ty, Ty::Option(_) | Ty::List(_) | Ty::Content | Ty::Event(_)))
+        .filter(|(_, ty)| {
+            !matches!(
+                ty,
+                Ty::Option(_) | Ty::List(_) | Ty::Content | Ty::Event(_) | Ty::Attrs
+            )
+        })
         .collect()
 }
 
@@ -564,6 +818,40 @@ fn cases() -> Vec<(&'static str, Vec<Props>)> {
         attrs: vec![("title".into(), "a\"b".into())],
         children: vec![Node::Text("<drawn>".into())],
     };
+    let card = |name: &str, size| {
+        Value::Record(vec![
+            ("name".into(), text(name)),
+            ("size".into(), Value::Int(size)),
+        ])
+    };
+    let added = [
+        ("title", "theirs"),
+        ("data-x", hostile),
+        ("id", "me"),
+        ("onclick", "alert(1)"),
+        ("style", "x"),
+        ("data-on-click", "choose"),
+        ("data-bind", "text:v.0"),
+        ("data-core-src", "/x"),
+        ("lang", "sn"),
+    ];
+    let added = added.map(|(n, v)| (n.to_string(), v.to_string()));
+    let living = vec![
+        vec![],
+        vec![
+            ("cards", Value::List(vec![card(hostile, 2), card("b", 3)])),
+            ("marked", Value::List(vec![text("b"), text("z")])),
+            (
+                "panel",
+                Value::List(vec![
+                    Value::Content(vec![drawn.clone()]),
+                    Value::Content(vec![Node::Text("two".into())]),
+                ]),
+            ),
+            ("rest", Value::Attrs(added.into_iter().collect())),
+            ("most", Value::Int(3)),
+        ],
+    ];
     let mut everything: Vec<Props> = vec![
         vec![],
         vec![
@@ -796,6 +1084,8 @@ fn cases() -> Vec<(&'static str, Vec<Props>)> {
                 ],
             ],
         ),
+        ("living", living),
+        ("words", vec![vec![], vec![("on", Value::Bool(false))]]),
         (
             "primitives/spinner.mz",
             vec![vec![("announce", text(hostile))]],
@@ -833,7 +1123,13 @@ fn app(dir: &Path, deps: &str, main: &str) -> Option<Output> {
 #[test]
 fn a_lowered_component_draws_what_the_renderer_draws() {
     let dir = temp("same");
-    let inline = [("everything", EVERYTHING), ("names", NAMES)];
+    let inline = [
+        ("everything", EVERYTHING),
+        ("names", NAMES),
+        ("knob", KNOB),
+        ("living", LIVING),
+        ("words", WORDS),
+    ];
     let inline: Vec<(&str, &str)> = inline.into_iter().chain(PARTS).chain([PRICE]).collect();
     for (name, source) in &inline {
         write(&dir, &format!("{name}.mz"), source);
@@ -897,8 +1193,35 @@ fn a_lowered_component_draws_what_the_renderer_draws() {
     }
 }
 
+/// What each of those words is in a page.
+#[test]
+fn the_words_for_a_browsers_own_elements_are_html() {
+    let dir = temp("words");
+    let file = write(&dir, "words.mz", WORDS);
+    let (part, _) = component_part(&file).expect("a file");
+    let part = part.expect("a component");
+    let html = to_html(&tree_with(&part.component, &part.imported, &[]).expect("it draws"));
+    for want in [
+        "<nav aria-label=\"Main\"></nav><header><h1>One</h1></header><aside><strong>a</strong><em>b</em></aside>",
+        "<details open=\"\"><summary>More</summary></details>",
+        "<button command=\"show-modal\" commandfor=\"sure\" popovertarget=\"menu\" popovertargetaction=\"toggle\">",
+        "<div id=\"menu\" popover=\"auto\"></div><dialog id=\"sure\" closedby=\"any\"></dialog>",
+        "<progress value=\"3\" max=\"10\"></progress><output for=\"x\"></output>",
+        "<textarea rows=\"3\" cols=\"20\" minlength=\"1\" spellcheck=\"false\">a&#60;b</textarea>",
+        "<select name=\"pick\" multiple=\"\" form=\"f\"><optgroup label=\"Group\"><option value=\"3\" selected=\"\">Three</option></optgroup></select>",
+        "<input list=\"l\" enterkeyhint=\"go\" accept=\"image/*\">",
+        "<table><caption>T</caption><thead><tr><th scope=\"col\" colspan=\"3\">H</th></tr></thead><tbody><tr><td rowspan=\"2\">C</td></tr></tbody><tfoot></tfoot></table>",
+        "<figcaption>F</figcaption>",
+        "<svg><title>A chart</title><circle cx=\"1\" cy=\"2\" r=\"3\" fill-opacity=\"0.5\"></circle><rect x=\"1\" y=\"2\" rx=\"3\" ry=\"4\" transform=\"rotate(45)\"></rect><line x1=\"1\" y1=\"2\" x2=\"3\" y2=\"4\" opacity=\"0.5\" stroke-dasharray=\"1 2\"></line></svg>",
+        "<button data-key=\"Escape\" data-swipe=\"\" data-x-y=\"z\">Close</button><footer></footer>",
+    ] {
+        assert!(html.contains(want), "{want}\n{html}");
+    }
+}
+
 /// The first whole component written in Mzizi: its rules, which are a module, and its drawing.
-/// The expected markup is what the registry's Rust card writes for the same tickets.
+/// The registry's Rust card writes the same for the same tickets, but for what ties it to the
+/// page's script and the total, which this one has from the start.
 #[test]
 fn the_ticket_card_is_the_registrys_card() {
     let dir = temp("card");
@@ -908,7 +1231,8 @@ fn the_ticket_card_is_the_registrys_card() {
     assert!(out.status.success(), "{}", said(&out));
     assert!(said(&out).contains("component `registration_card`"));
     let crate_root = std::fs::read_to_string(dir.join("card/src/lib.rs")).expect("lib.rs");
-    assert!(crate_root.contains("#![no_std]\n#![forbid(unsafe_code)]"));
+    let safe = "#![no_std]\n#![cfg_attr(not(feature = \"page\"), forbid(unsafe_code))]";
+    assert!(crate_root.contains(safe));
     let main = r##"use mz_registration_card::{money::Money, registration as rules, registration_card as card};
 
 fn main() {
@@ -916,7 +1240,7 @@ fn main() {
         id: id.into(), name: name.into(), amount: Some(Money { minor, currency: "USD".into() }),
         words: String::new(), note: note.map(Into::into), remaining, sold_out: false,
     };
-    let props = rules::Props {
+    let given = rules::Props {
         tiers: vec![
             tier("ga", "General admission", 1000, None, None),
             tier("front", "Front <row> & \"more\"", 2550, None, Some(3)),
@@ -925,14 +1249,12 @@ fn main() {
         locale: "en-ZW".into(), min: 1, max: 10, disabled: false, sending: false,
         words: rules::english(),
     };
-    let chosen = rules::start(&props, &Some("front".into()), Some(2));
-    let card = card::Props {
-        helper: Some("Doors open at six".into()),
-        action: Some("/register".into()),
-        core_props: Some(r#"{"tiers":[{"id":"ga","name":"General admission","priceMinor":1000},{"id":"front","name":"Front \u003crow> & \"more\"","priceMinor":2550,"remaining":3},{"id":"early","name":"Early bird","priceMinor":500,"note":"Ends 'soon'","remaining":0}],"currency":"USD","locale":"en-ZW","selected":"front","quantity":2}"#.into()),
-        ..card::defaults(&rules::shown(&props, &chosen))
-    };
-    println!("{}", card::html(&card));
+    let mut props = card::defaults(&given);
+    props.selected = Some("front".into());
+    props.quantity = Some(2);
+    props.helper = "Doors open at six".into();
+    props.action = "/register".into();
+    println!("{}", card::html(&props));
 }
 "##;
     let Some(run) = app(
@@ -948,7 +1270,7 @@ fn main() {
     let (card, folder) = (card.to_str().expect("utf-8"), of.to_str().expect("utf-8"));
     let contract = mz(&["contract", card]);
     assert!(
-        contract.status.success() && said(&contract).contains("3 contract clauses, 0 failed"),
+        contract.status.success() && said(&contract).contains("4 contract clauses, 0 failed"),
         "{}",
         said(&contract)
     );
@@ -1443,7 +1765,7 @@ fn the_checker_reads_flags_numbers_content_and_absence() {
         ),
         ("  prop body: option(content)\n", "", "MZ0703"),
         (
-            "  prop body: list(content)\n",
+            "  prop body: list(list(content))\n",
             "",
             "MZ0702 `content` is the type of a prop only",
         ),
