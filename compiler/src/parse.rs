@@ -2286,6 +2286,10 @@ impl Parser<'_> {
             if tag == "for" && self.works_out() {
                 let first = children.first().map(|c: &Element| c.span);
                 if let Ok(worked) = self.parse_worked("let") {
+                    // One of the app's own contents, until the end of this `for each`.
+                    if worked.ty == "content" {
+                        self.contents.push(worked.name.clone());
+                    }
                     if first.is_some() {
                         self.diags.push(Diagnostic::error(
                             "MZ0719",

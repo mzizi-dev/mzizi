@@ -185,6 +185,7 @@ pub fn tag_for(word: &str) -> Option<&'static str> {
         "legend" => "legend",
         "entry" => "input",
         "drawing" => "svg",
+        "style" => "style",
         "drawing_title" => "title",
         "path" => "path",
         "circle" => "circle",
@@ -223,7 +224,10 @@ pub fn is_flag(name: &str) -> bool {
 /// An attribute a browser opens, loads or sends to. One that is not written out in the view
 /// is checked with [`opens`] and left out when it does not pass.
 pub fn is_address(markup: &str) -> bool {
-    matches!(markup, "href" | "src" | "action" | "formaction" | "poster")
+    matches!(
+        markup,
+        "href" | "src" | "srcset" | "action" | "formaction" | "poster"
+    )
 }
 
 /// Whether `address` is one a browser opens: no scheme, or `http`, `https`, `mailto` or `tel`,
@@ -251,6 +255,38 @@ pub fn opens(address: &str, picture: bool) -> bool {
     }
 }
 
+/// Whether a browser opens every address in a `srcset`: `small.jpg 480w, large.jpg 1200w`. Each runs
+/// to a space or the comma at its end, and what follows it, to the next comma, is its size.
+pub fn opens_each(set: &str) -> bool {
+    let (mut one, mut size, mut found) = (String::new(), false, false);
+    for c in set.chars().chain([' ']) {
+        let gap = matches!(c, ' ' | '\t' | '\n' | '\r' | '\u{c}');
+        if size {
+            size = c != ',';
+        } else if !gap {
+            if !one.is_empty() || c != ',' {
+                one.push(c);
+            }
+        } else if !one.is_empty() {
+            if !opens(&one, true) {
+                return false;
+            }
+            size = !one.ends_with(',');
+            one.clear();
+            found = true;
+        }
+    }
+    found
+}
+
+/// Whether what an attribute of a `tag` holds is an address, or several, that a browser opens.
+fn opens_in(markup: &str, value: &str, tag: &str) -> bool {
+    match markup {
+        "srcset" => opens_each(value),
+        _ => opens(value, tag == "img"),
+    }
+}
+
 /// `//host…`, either way the slashes lean, with no `user@` before the host.
 fn names_a_host(rest: &str) -> bool {
     let after = rest.trim_start_matches(['/', '\\']);
@@ -259,6 +295,15 @@ fn names_a_host(rest: &str) -> bool {
         .next()
         .unwrap_or_default();
     rest.len() - after.len() == 2 && !host.is_empty() && !host.contains('@')
+}
+
+/// [`markup_attr`] for an attribute of a `tag`. A picture has no `value` of its own, so what it gives
+/// a `fn` is beside it.
+pub fn markup_on(name: &str, tag: &str) -> Option<String> {
+    match (name, tag) {
+        ("value", "img") => Some("data-value".to_string()),
+        _ => markup_attr(name),
+    }
 }
 
 /// The markup attribute name for a view attribute, or `None` when the attribute is not
@@ -282,13 +327,13 @@ pub fn markup_attr(name: &str) -> Option<String> {
         "closed_by" => "closedby".to_string(),
         "view_box" => "viewBox".to_string(),
         n if is_flag(n) => n.to_string(),
-        "class" | "id" | "role" | "href" | "src" | "alt" | "for" | "type" | "name" | "value"
-        | "placeholder" | "style" | "title" | "lang" | "dir" | "tabindex" | "width" | "height"
-        | "target" | "rel" | "action" | "method" | "min" | "max" | "step" | "inputmode"
-        | "autocomplete" | "pattern" | "maxlength" | "datetime" | "loading" | "fill" | "stroke"
-        | "d" | "cx" | "cy" | "r" | "x" | "y" | "rx" | "ry" | "x1" | "y1" | "x2" | "y2"
-        | "opacity" | "transform" | "rows" | "cols" | "colspan" | "rowspan" | "scope"
-        | "minlength" | "enterkeyhint" | "spellcheck" | "autocapitalize" | "decoding"
+        "class" | "id" | "role" | "href" | "src" | "srcset" | "alt" | "for" | "type" | "name"
+        | "value" | "placeholder" | "style" | "title" | "lang" | "dir" | "tabindex" | "width"
+        | "height" | "target" | "rel" | "action" | "method" | "min" | "max" | "step"
+        | "inputmode" | "autocomplete" | "pattern" | "maxlength" | "datetime" | "loading"
+        | "fill" | "stroke" | "d" | "cx" | "cy" | "r" | "x" | "y" | "rx" | "ry" | "x1" | "y1"
+        | "x2" | "y2" | "opacity" | "transform" | "rows" | "cols" | "colspan" | "rowspan"
+        | "scope" | "minlength" | "enterkeyhint" | "spellcheck" | "autocapitalize" | "decoding"
         | "fetchpriority" | "sizes" | "download" | "hreflang" | "accept" | "popover"
         | "command" => name.to_string(),
         "stroke_width" | "stroke_linecap" | "stroke_linejoin" | "stroke_dasharray"
@@ -318,6 +363,18 @@ pub fn escape(value: &str) -> String {
     }
     out
 }
+
+/// Whether a stylesheet stays in its `style` element and fetches nothing: no `<`, which could close
+/// the element, no backslash, which can spell anything, and no `@import`, `url(…)` or other function
+/// that takes an address. It is the one text written as it is (RFC-0017 §5), and one that does not
+/// pass is left out whole.
+pub fn stays(rules: &str) -> bool {
+    let small = rules.to_ascii_lowercase();
+    !FETCHES.iter().any(|word| small.contains(word))
+}
+
+/// What a stylesheet that came from somewhere else may not have.
+pub const FETCHES: [&str; 7] = ["<", "\\", "@import", "url(", "src(", "image(", "image-set("];
 
 /// Serialise a node list to markup. Attributes are written in order, double-quoted, and
 /// every text node and attribute value is escaped.
@@ -351,7 +408,12 @@ fn write_node(out: &mut String, node: &Node) {
                 return;
             }
             for child in children {
-                write_node(out, child);
+                match child {
+                    Node::Text(rules) if *tag == "style" => {
+                        out.push_str(if stays(rules) { rules } else { "" });
+                    }
+                    child => write_node(out, child),
+                }
             }
             out.push_str("</");
             out.push_str(tag);
@@ -919,7 +981,16 @@ fn element(env: &mut Env, el: &Element, out: &mut Vec<Node>) -> Result<(), Rende
                 env.values.push((each.value.clone(), (*ty).clone(), item));
                 for worked in &el.lets {
                     let ty = type_of(env.c, env.imported, &worked.ty);
-                    let value = start(env, worked, &ty)?;
+                    let value = match worked.content().flatten() {
+                        Some((list, at)) => match (lookup(env, list)?, lookup(env, at)?) {
+                            ((_, Value::List(all)), (_, Value::Int(at))) => usize::try_from(at)
+                                .ok()
+                                .and_then(|at| all.into_iter().nth(at))
+                                .unwrap_or(Value::Content(Vec::new())),
+                            _ => return Err(RenderError::Unresolved(list.to_string())),
+                        },
+                        None => start(env, worked, &ty)?,
+                    };
                     env.values.push((worked.name.clone(), ty, value));
                 }
                 for child in &el.children {
@@ -961,14 +1032,14 @@ fn element(env: &mut Env, el: &Element, out: &mut Vec<Node>) -> Result<(), Rende
         if env.binding && env.live.attr(attr) {
             let name = match attr.name.as_str() {
                 "text" => "text".to_string(),
-                n => markup_attr(n).unwrap_or_default(),
+                n => markup_on(n, tag).unwrap_or_default(),
             };
             changes.push(format!("{name}:v.{}", env.bound + changes.len()));
         }
         // `text` is the element's first child.
         let name = match attr.name.as_str() {
             "text" => None,
-            n => match markup_attr(n) {
+            n => match markup_on(n, tag) {
                 Some(name) => Some(name),
                 None => continue,
             },
@@ -987,7 +1058,8 @@ fn element(env: &mut Env, el: &Element, out: &mut Vec<Node>) -> Result<(), Rende
             if value == "true" {
                 attrs.push((name, String::new()));
             }
-        } else if !is_address(&name) || is_written_out(&attr.value) || opens(&value, tag == "img") {
+        } else if !is_address(&name) || is_written_out(&attr.value) || opens_in(&name, &value, tag)
+        {
             attrs.push((name, value));
         }
     }

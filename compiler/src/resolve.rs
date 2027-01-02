@@ -1521,6 +1521,9 @@ impl<'a> Resolver<'a> {
                     );
                     return;
                 }
+                if el.tag == "style" {
+                    self.stylesheet(el);
+                }
                 for attr in &el.attrs {
                     if attr.name == EXTRA {
                         self.adds(attr);
@@ -1545,6 +1548,35 @@ impl<'a> Resolver<'a> {
                 }
             }
         }
+    }
+
+    /// A `style` element holds its `text`, which is written as it is, and nothing else.
+    fn stylesheet(&mut self, el: &Element) {
+        let live = crate::live::Live::of(self.c, self.imported);
+        let text = el.attrs.iter().find(|a| a.name == "text");
+        let say = match text {
+            _ if !el.children.is_empty() => {
+                "a `style` holds a stylesheet and no elements: write `text = rules` in it, and nothing else inside"
+            }
+            None => "a `style` with no `text` is an empty stylesheet: write `text = rules` in it",
+            Some(text) if live.attr(text) => {
+                "this stylesheet changes with a `state`, and a page would read all of it again at each answer: bind a `class`, a `data_…` or a `style` of an element instead"
+            }
+            Some(text) => {
+                let links = std::iter::once(text).chain(&text.otherwise);
+                let refused = |a: &Attr| {
+                    a.value.starts_with('"')
+                        && !crate::render::stays(crate::render::unquote(&a.value))
+                };
+                match links.into_iter().any(refused) {
+                    false => return,
+                    true => {
+                        "a stylesheet in a view has no `<`, no backslash, and nothing that fetches, such as `@import` or `url(…)`: it would be left out"
+                    }
+                }
+            }
+        };
+        self.err("MZ0721", text.map_or(el.span, |a| a.span), say.to_string());
     }
 
     /// A line that puts what the app adds on an element. The same attributes on two elements
@@ -2619,12 +2651,36 @@ impl<'a> Resolver<'a> {
                     format!("`let {name}` reuses a name already in scope — pick another, so `{name}` means one thing"),
                 );
             }
-            let ty = self.held("let", worked);
+            let ty = match worked.content() {
+                Some(one) => {
+                    self.one_content(worked, one, &inner);
+                    Ty::Content
+                }
+                None => self.held("let", worked),
+            };
             inner.bindings.push((name.clone(), ty));
         }
         for child in &el.children {
             self.element(child, &inner);
         }
+    }
+
+    /// `let extra: content = more[i]`, where `more` is a list of the app's own contents and `i` a
+    /// whole number: what the app gave for this item, and nothing where it gave none.
+    fn one_content(&mut self, worked: &Worked, one: Option<(&str, &str)>, scope: &Scope) {
+        let whole = |name: &str| {
+            let bound = scope.bindings.iter().rev().find(|(n, _)| n == name);
+            bound.map(|(_, ty)| ty).or_else(|| self.props.get(name)) == Some(&Ty::Int)
+        };
+        let contents = Ty::List(Box::new(Ty::Content));
+        if one.is_some_and(|(list, at)| self.props.get(list) == Some(&contents) && whole(at)) {
+            return;
+        }
+        self.err(
+            "MZ0719",
+            worked.span,
+            format!("`let {}: content` is one of a list of the app's own contents, by its place — write `let {}: content = more[i]`, where `more` is a `list(content)` prop and `i` an int", worked.name, worked.name),
+        );
     }
 
     fn key(&mut self, key: &Attr, binding: &str, scope: &Scope) {
@@ -2699,6 +2755,14 @@ impl<'a> Resolver<'a> {
             return;
         }
         let (name, takes) = (&attr.value, self.takes(&attr.value));
+        if wire == "failed" && el.tag != "picture" {
+            self.err(
+                "MZ0719",
+                attr.span,
+                format!("`failed = {name}` — only a `picture` is fetched on its own, and can fail to come: put it on the picture"),
+            );
+            return;
+        }
         let say = match (wire, &takes) {
             (_, Some(Ty::Unknown)) => return,
             ("swipe", Some(Ty::Int)) => return,
@@ -2715,8 +2779,8 @@ impl<'a> Resolver<'a> {
             ("submit", Some(_)) => format!(
                 "`submit = {name}` — a form holds no one value, so `fn {name}` takes nothing: each of its controls gives its own as it changes"
             ),
-            ("tap", Some(_)) if !el.attrs.iter().any(|a| a.name == "value") => format!(
-                "`tap = {name}` — `fn {name}` takes what this holds, and it holds nothing: give it a `value = …`"
+            ("tap" | "failed", Some(_)) if !el.attrs.iter().any(|a| a.name == "value") => format!(
+                "`{wire} = {name}` — `fn {name}` takes what this holds, and it holds nothing: give it a `value = …`"
             ),
             _ => return,
         };

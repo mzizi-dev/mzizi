@@ -51,7 +51,7 @@ for it in the commit message against that standing decision.
 
 ```bash
 cd compiler
-cargo test                                                              # 772 tests (906 in the workspace)
+cargo test                                                              # 775 tests (909 in the workspace)
 cargo run --features driver --bin mz-driver -- check          ../primitives/button.mz
 cargo run --features driver --bin mz-driver -- check --agent  ../examples/connectivity_bar.mz    # NDJSON for an agent
 cargo run --features driver --bin mz-driver -- check --agent  ../primitives                      # every .mz under a directory, one summary line

@@ -24,6 +24,7 @@ pub const WIRES: &[(&str, &str)] = &[
     ("submit", "submit"),
     ("swipe", "swipe"),
     ("ready", "ready"),
+    ("failed", "error"),
 ];
 
 /// The event of a wire attribute, when `name` is one.

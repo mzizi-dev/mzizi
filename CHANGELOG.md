@@ -17,6 +17,24 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Added — pictures that may not come, and an app's own content for each item (#153)
+
+What a deck of cards with a picture, and with more about each at the bottom, could not say ([RFC-0017](./design/RFC-0017-render.md) §3, §11).
+
+- **`failed = <fn>`** on a `picture` is what happens when it does not come. With `value = i` on the picture, `fn gone(at: int)` knows which. It is `data-on-error` in the markup; the registry's page script has to answer it, and does not yet.
+- **`let extra: content = more[i]`** in a `for each` is what the app gave for that item in a `list(content)` prop, where the list itself is something else. A host that is not Rust may leave out places in such a list: `more-1` and `more-3` stand where they say.
+- **`style`** is an element, with a stylesheet as its `text`: the one text that is written as it is, and left out whole when it could leave the element or fetch something ([RFC-0017](./design/RFC-0017-render.md) §5, U5). **New code:** `MZ0721`, a `style` written in another way.
+- **`srcset`** is an attribute with that name, where it was `data-srcset`, and is left out unless a browser opens every address in it.
+
+### Added — a library keeps its author's notes (#153)
+
+- A `##` line above a `public` declaration, a field or a component's prop is a `///` line in the library `mz build --lib` writes, so an app's editor shows it ([RFC-0014](./design/RFC-0014-tier2.md) §6.7). `Props`, `defaults` and `html`, which no author writes, say what they are.
+
+### Fixed — content and a page (#153)
+
+- A component that asks whether the app gave content (`when more is none`) and has a `state` set its values in the wrong places on a page, because the page was not told that there was content. It is told now, without what the content is.
+- What `mz build --lib` writes has no chain of `if let … && …`, which Rust has from 1.88, and its manifest says what it builds with: 1.85.
+
 ### Added — a folder of components is one library (#153)
 
 - **`mz build <folder> --out <dir> --lib`** lowers every `component` in a folder to one Rust library ([RFC-0017](./design/RFC-0017-render.md) §11.1). What they share is in it once, and a page loads one WebAssembly module for all of them: `draw` and `step` take a component's name first, and `PARTS` lists the names. Two files that hold a component of one name are refused.

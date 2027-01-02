@@ -210,7 +210,7 @@ fn library_of(projects: &[&Project], folder: Option<&str>) -> Result<Package, Pr
         let catalog = rust_names(parsed);
         for file in &parsed.files {
             let mut line = String::new();
-            let made = module_file(
+            let (path, made) = module_file(
                 parsed,
                 file,
                 &catalog,
@@ -218,6 +218,14 @@ fn library_of(projects: &[&Project], folder: Option<&str>) -> Result<Package, Pr
                 "pub ",
                 &mut line,
             )?;
+            let text = match project.components.get(&file.file) {
+                Some(component) => Some(&component.text),
+                None => (project.files.iter().find(|f| f.file == file.file)).map(|f| &f.source),
+            };
+            let made = (
+                path,
+                super::docs::documented(&made, text.map_or("", |t| t.as_str())),
+            );
             // What two components of a folder import is one file, lowered the same.
             match files.iter().find(|(path, _)| *path == made.0) {
                 Some((_, text)) if *text == made.1 => {}

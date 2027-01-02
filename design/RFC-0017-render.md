@@ -52,7 +52,8 @@ Decisions, each with the failure it removes:
    `view_box` as `viewBox` and `for_id` as `for`, because `for` is a keyword; `aria_x` is
    `aria-x`; any other word is `data-<word>` with `_` as `-`. HTML has some names twice, once as an
    element, and there the attribute is `form_id`, `list_id` or `option_label`. `tap`, `change`, `input`, `submit`,
-   `swipe` and `ready` are event wires (§11). An attribute whose value is an absent `option` is omitted.
+   `swipe`, `ready` and `failed` are event wires (§11). On a `picture`, which has no value of its own,
+   `value` is `data-value`. An attribute whose value is an absent `option` is omitted.
 3. **`text` is the element's first child**, escaped; child elements follow it.
 4. **Escaping is total and happens once, at serialisation.** Text nodes and attribute values both
    escape `&`, `<`, `>`, `"` and `'` as decimal references (`&#38;` …), the form the registry's
@@ -65,7 +66,8 @@ Decisions, each with the failure it removes:
 7. **An address is checked.** An `href`, `src`, `action`, `formaction` or `poster` whose value is
    not written out in the view came from somewhere else, and is left out unless it is relative, or
    `http`, `https`, `mailto` or `tel`, with a host and no `user@` in a web address and no space or
-   control character anywhere. A `picture`'s `source` may also be `data:image/…`. So `javascript:`
+   control character anywhere. A `picture`'s `source` may also be `data:image/…`, and its `srcset` is
+   written when each of its addresses is such a one. So `javascript:`
    never reaches the markup, and the element is still drawn. What the component's author wrote out
    is theirs and is not checked.
 8. **Some attributes are there or not.** `disabled`, `checked`, `required`, `hidden`, `readonly`,
@@ -114,6 +116,11 @@ or the reverse: the prop's name wins over a tag's. The unnamed form is a prop ca
 word. A caller supplies content as a node list in the library API, and as markup to a lowered
 component. `list(content)` is as many as the app has, each placed by the name its `for each` binds, alone
 on a line; the `key` of such a loop is its place (`for each one in cards at i`, `key = i`).
+
+Where something else is the list, such as the cards of a deck, and the app may add to each, its place picks the
+content: `let extra: content = more[i]` at the start of the `for each`, and then `extra` alone on a line, or
+`when extra is none`. What the app gave for no such place is nothing. A host that is not Rust gives `more-1`,
+`more-3` and so on, and one it leaves out keeps its place.
 
 ### 3.2 One component inside another
 
@@ -227,13 +234,30 @@ The prop's name alone on a line inside an element adds them to that element, and
 `compiler/src/extra.rs` holds the rule once for the checker and the renderer, and once in Mzizi for the
 lowered component; a test holds the two to the same answers.
 
-## 5. Explicit raw output (U5) — designed, not built
+## 5. Text written as it is (U5) — built
 
-One narrow door, for a pre-sanitised CSS string in a `<style>` element (`mzizi-theme-provider`), and
-nothing else: a `raw` text attribute, legal only on the `style` element word, whose value must come
-from a prop of type `css` — a newtype that only a sanitising constructor makes. A `raw` anywhere
-else is a diagnostic. There is no raw HTML, so `markdown-renderer`, which has none by design, cannot
-acquire one. The renderer has no code path from `text` to unescaped output.
+One text in a page is not escaped, because there an escape would change what it says: the stylesheet in a
+`style` element, which is how the registry's `mzizi-theme-provider` gives a page its colors.
+
+```mz
+style
+  slot = "theme"
+  text = rules
+end
+```
+
+- **It stays in there, or is left out whole.** A stylesheet with a `<`, which could close the element, or a
+  backslash, which can spell anything, is not written, and neither is one that fetches: `@import`, `url(…)`,
+  `src(…)`, `image(…)` or `image-set(…)`, in any case. The element is still drawn. An app's stylesheet
+  with a picture in it belongs in a file.
+- **A `style` holds its `text` and nothing else**, and the text does not change with a `state`, because a page
+  would read the whole of it again at each answer. Both are `MZ0721`, as is a text written in the view that
+  would be left out.
+- **There is no raw HTML**, and no other element whose text is not escaped.
+
+An earlier design had a word of its own for this, `raw`, and a type, `css`, that only a check could make.
+Neither is needed: the rule is at the one place where the text is written, so no host can go round it, and it
+is the same rule as an address has (§1 item 7).
 
 ## 6. Conditional attributes and expressions in a view
 
@@ -323,7 +347,7 @@ another **by its name**, after one `import` line. §3.2 is what that became.
 | 2c   | Lowering to a Rust library (§10)                                                     | P3         | built, `compiler/src/run/component.rs`                                     |
 | 3    | `attrs`: what an app adds (§4)                                                       | U3         | built, `compiler/src/extra.rs`, `compiler/tests/live.rs`                   |
 | 5    | `state`, `let`, `fn` and what wires them (§11)                                       | U4, U6     | built, `compiler/src/live.rs`, `compiler/tests/live.rs`                    |
-| 4    | `raw` on `style`, from a `css` value                                                 | U5         | designed                                                                   |
+| 4    | a stylesheet as the `text` of `style`                                                | U5         | built, `compiler/tests/live.rs`                                            |
 
 ## 10. Lowering a component
 
@@ -431,6 +455,11 @@ that the app then hears. `swipe` and `ready` stand on the first element: how far
 to the right, and that the page can answer now. Without a script a component is what its states start as,
 so `ready` is where a part leaves the form that works without one. `swiped = true` marks what moves under the
 finger, and `shortcut = "ArrowLeft"` presses a button from the keyboard.
+
+`failed` stands on a `picture`, and is what happens when the picture does not come (`data-on-error`). Where a
+list has many, the picture's `value` says which: `value = i` and `failed = gone`, with `fn gone(at: int)`. A
+browser says so once, and may have said so before the script was there, so a page's script also asks each such
+picture when it starts, and counts one with no address, or with one a browser would not open, as not come.
 
 **What the page does.** It never works out markup. Every attribute and text that reads a state is
 **bound**: after each answer the page sets those values again, in the order the markup has them, and touches
