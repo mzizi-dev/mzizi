@@ -377,6 +377,8 @@ public fn html(given: props): text
   let markup: String = registration_card::html(&card);
   ```
 
+- `Props::default()` is `defaults` with the texts and numbers an app has to give left empty, for Rust's
+  `..Props::default()`. A component that has to be given a record or a variant has none.
 - `html` returns what §1's renderer returns for the same props, byte for byte: the two share the
   element, attribute, flag and address tables, and `compiler/tests/component_lowering.rs` draws each
   of its components both ways.

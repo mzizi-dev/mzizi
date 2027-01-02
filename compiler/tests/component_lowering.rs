@@ -1254,6 +1254,9 @@ fn the_ticket_card_is_the_registrys_card() {
     assert!(said(&out).contains("component `registration_card`"));
     let crate_root = std::fs::read_to_string(dir.join("card/src/lib.rs")).expect("lib.rs");
     let safe = "#![no_std]\n#![cfg_attr(not(feature = \"page\"), forbid(unsafe_code))]";
+    // A screen is a record, which has no empty value to choose.
+    let drawn = std::fs::read_to_string(dir.join("card/src/registration_card.rs")).expect("card");
+    assert!(!drawn.contains("impl Default for Props"));
     assert!(crate_root.contains(safe));
     // A page calls it with no `unsafe` block, and none of Rust's own formatting, which would be
     // a third of what the page downloads.

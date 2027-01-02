@@ -464,7 +464,8 @@ fn deck() {
             [it::stack, it::forward, it::forward, it::forward, it::back, it::back,
              |p, s| it::swiped(p, s, -40), |p, s| it::swiped(p, s, 39), |p, s| it::swiped(p, s, 99)]);
     }
-    let mut props = it::defaults("Cities");
+    let mut props = it::Props { label: "Cities".to_string(), ..it::Props::default() };
+    assert_eq!(props, it::defaults("Cities"));
     props.card = (0..3).map(|i| it::Markup { html: i.to_string() }).collect();
     let now = it::stack(&props, &it::start(&props)).now;
     let back = it::back(&props, &now);
