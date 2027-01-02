@@ -17,6 +17,10 @@ carry no pull request number.
 
 ## [Unreleased]
 
+### Added — `Props::default()` in a component's library (#153)
+
+- What `mz build --lib` writes has `impl Default for Props`, so an app sets only what it wants: `Props { label, ..Props::default() }`. A text or number that an app has to give is empty there. A component that has to be given a record or a variant has none ([RFC-0017](./design/RFC-0017-render.md) §10).
+
 ### Added — pictures that may not come, and an app's own content for each item (#153)
 
 What a deck of cards with a picture, and with more about each at the bottom, could not say ([RFC-0017](./design/RFC-0017-render.md) §3, §11).
