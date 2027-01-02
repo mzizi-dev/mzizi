@@ -309,7 +309,7 @@ impl<'a> Maker<'a> {
                 // A host that is not Rust writes them beside the props, as it does on an element.
                 let _ = write!(
                     out,
-                    "    props.{field} = field(v, {:?}, &At::Name(\"\"))?;\n    if let Json::Object(given) = v {{\n        for (name, value) in given {{\n            if !{names:?}.iter().any(|own| same_name(name, own))\n                && let Some(value) = attribute_value(name, value)\n            {{\n                props.{field}.insert(name.clone(), value);\n            }}\n        }}\n    }}\n",
+                    "    props.{field} = field(v, {:?}, &At::Name(\"\"))?;\n    if let Json::Object(given) = v {{\n        for (name, value) in given {{\n            if {names:?}.iter().any(|own| same_name(name, own)) {{\n                continue;\n            }}\n            if let Some(value) = attribute_value(name, value) {{\n                props.{field}.insert(name.clone(), value);\n            }}\n        }}\n    }}\n",
                     camel(&f.name)
                 );
                 continue;
@@ -364,16 +364,22 @@ impl<'a> Maker<'a> {
         let mut told = String::new();
         for f in &props.fields {
             let (key, field) = (camel(&f.name), super::ident(&f.name));
-            // Content is in the page already, and no rule reads it: only how many there are.
-            if Self::is_contents(f.ty.ty) {
-                let _ = writeln!(
+            // Content is in the page already, and a rule reads only whether there is any.
+            let _ = if Self::is_contents(f.ty.ty) {
+                self.shared.insert(THERE);
+                writeln!(
                     told,
-                    "    tell(&mut props, {key:?}, &Count(given.{field}.len()));"
-                );
-                self.shared.insert(COUNT);
-            } else if !self.is_content(f.ty.ty) {
-                let _ = writeln!(told, "    tell(&mut props, {key:?}, &given.{field});");
-            }
+                    "    let there: Vec<There> = given.{field}.iter().map(|c| There(!c.html.is_empty())).collect();\n    tell(&mut props, {key:?}, &there);"
+                )
+            } else if self.is_content(f.ty.ty) {
+                self.shared.insert(THERE);
+                writeln!(
+                    told,
+                    "    if !given.{field}.html.is_empty() {{\n        tell(&mut props, {key:?}, &There(true));\n    }}"
+                )
+            } else {
+                writeln!(told, "    tell(&mut props, {key:?}, &given.{field});")
+            };
         }
         self.shared.insert(ATTRIBUTE);
         format!(
@@ -530,10 +536,11 @@ const CONTENT: &str = r#"
 fn content(v: &Json<'_>, slots: &Json<'_>, name: &str) -> Result<Option<String>, String> {
     if let Json::List(slots) = slots {
         for slot in slots {
-            if let Json::Text(slot) = slot
-                && same_name(slot, name)
-            {
-                return Ok(Some(["<!--mzizi-slot:", slot, "-->"].concat()));
+            match slot {
+                Json::Text(slot) if same_name(slot, name) => {
+                    return Ok(Some(["<!--mzizi-slot:", slot, "-->"].concat()));
+                }
+                _ => {}
             }
         }
     }
@@ -545,38 +552,49 @@ fn content(v: &Json<'_>, slots: &Json<'_>, name: &str) -> Result<Option<String>,
 "#;
 
 const CONTENTS: &str = r#"
-/// Each of a list of slots: `name-1`, `name-2` and so on up to the first the host does not have,
-/// or a list of `{"html": "…"}`. One with nothing in it only counts.
+/// Each of a list of slots: `name-1`, `name-2` and so on up to the last the host has, or a list of
+/// `{"html": "…"}`. One the host leaves out, or with nothing in it, keeps its place.
 fn contents(v: &Json<'_>, slots: &Json<'_>, name: &str) -> Result<Vec<String>, String> {
     let mut out = Vec::new();
-    while let Some(html) = content(&NULL, slots, &[name, "-", &mz_digits(mz_len(out.len() + 1))].concat())? {
-        out.push(html);
-    }
-    if out.is_empty()
-        && let Json::List(items) = v.get(name)
-    {
-        for (i, item) in items.iter().enumerate() {
-            let at = At::Name(name);
-            let at = At::Item(&at, i);
-            object(item, &at)?;
-            out.push(field::<Option<String>>(item, "html", &at)?.unwrap_or_default());
+    if let Json::List(slots) = slots {
+        for slot in slots {
+            let Json::Text(slot) = slot else { continue };
+            let Some((of, place)) = slot.rsplit_once('-') else { continue };
+            match place.parse::<usize>() {
+                Ok(place @ 1..=1000) if same_name(of, name) => {
+                    if out.len() < place {
+                        out.resize(place, String::new());
+                    }
+                    if let Some(at) = out.get_mut(place - 1) {
+                        *at = ["<!--mzizi-slot:", slot, "-->"].concat();
+                    }
+                }
+                _ => {}
+            }
         }
+    }
+    match v.get(name) {
+        Json::List(items) if out.is_empty() => {
+            for (i, item) in items.iter().enumerate() {
+                let at = At::Name(name);
+                let at = At::Item(&at, i);
+                object(item, &at)?;
+                out.push(field::<Option<String>>(item, "html", &at)?.unwrap_or_default());
+            }
+        }
+        _ => {}
     }
     Ok(out)
 }
 "#;
 
-const COUNT: &str = r#"
-/// So many things, each of them left empty.
-struct Count(usize);
+const THERE: &str = r#"
+/// Whether an app's own content is there, without what it is.
+struct There(bool);
 
-impl Told for Count {
+impl Told for There {
     fn told(&self, out: &mut String) {
-        out.push('[');
-        for i in 0..self.0 {
-            out.push_str(if i > 0 { ",{}" } else { "{}" });
-        }
-        out.push(']');
+        out.push_str(if self.0 { "{\"html\":\" \"}" } else { "{}" });
     }
 }
 "#;

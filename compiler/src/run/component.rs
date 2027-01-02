@@ -18,7 +18,7 @@
 //! the line a diagnostic or a trap names.
 //!
 //! [`crate::render`] evaluates the same view in the compiler. The two share its tables
-//! ([`tag_for`], [`markup_attr`], [`is_flag`], [`is_address`]) and
+//! ([`tag_for`], [`markup_on`], [`is_flag`], [`is_address`]) and
 //! `compiler/tests/component_lowering.rs` holds them to the same markup.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -29,8 +29,8 @@ use crate::diagnostic::Span;
 use crate::live::{Live, wire, words};
 use crate::program::{BUILT_IN_NAMES, reserved_name};
 use crate::render::{
-    Part, condition, is_address, is_flag, is_void, is_written_out, markup_attr, parts, tag_for,
-    unquote,
+    FETCHES, Part, condition, is_address, is_flag, is_void, is_written_out, markup_on, parts,
+    tag_for, unquote,
 };
 use crate::resolve::{Imported, Part as Composed, Tables, Ty, is_number, tables, type_of};
 use crate::viewexpr::{self, Expr};
@@ -78,10 +78,12 @@ const LIVE_OWN: &[&str] = &[
     "page_values",
 ];
 
-/// The names in [`PLAIN`] and [`OPENS`], the four functions first, none of which is a word of their text literals.
+/// The names in [`PLAIN`], [`OPENS`], [`OPENS_EACH`] and [`STAYS`], the six functions first, none of which is a word of their text literals.
 const HELPERS: &[&str] = &[
     "plain",
     "opens",
+    "opens_each",
+    "stays",
     "names_a_host",
     "takes",
     "value",
@@ -98,6 +100,12 @@ const HELPERS: &[&str] = &[
     "slashes",
     "host",
     "wanted",
+    "listed",
+    "one",
+    "size",
+    "found",
+    "rules",
+    "word",
 ];
 
 /// The component as the source of a module. `imported` is what the checker read; a component
@@ -414,7 +422,8 @@ impl<'a> Writer<'a> {
     /// as the component writes them, for the end of the loop to go back to.
     fn work_out(&mut self, el: &Element) -> Result<usize> {
         let before = self.bare.len();
-        let read: BTreeSet<&str> = (el.lets.iter().flat_map(|l| &l.lines))
+        let read: BTreeSet<&str> = (el.lets.iter().filter(|l| l.content().is_none()))
+            .flat_map(|l| &l.lines)
             .flat_map(|l| words(&l.text))
             .collect();
         if !el.lets.is_empty() {
@@ -429,6 +438,16 @@ impl<'a> Writer<'a> {
             }
         }
         for worked in &el.lets {
+            if let Some((list, at)) = worked.content().flatten() {
+                self.at = worked.span;
+                let (list, at) = (self.walk(list)?.0, self.walk(at)?.0);
+                self.line(format!(
+                    "let {} = {list}[{at}] otherwise markup(html = \"\")",
+                    self.bound(&worked.name)
+                ));
+                self.bindings.push((worked.name.clone(), Ty::Content));
+                continue;
+            }
             for line in &worked.lines {
                 self.code(line.number, line.text.clone());
             }
@@ -602,7 +621,7 @@ impl<'a> Writer<'a> {
                     let ty = self.ty(&ty)?;
                     // A prop can be called what a parameter cannot: `prop text: text`.
                     let mut param = self.free_with(&name, "_given");
-                    if HELPERS[..4].contains(&param.as_str()) {
+                    if HELPERS[..6].contains(&param.as_str()) {
                         param.push_str("_given");
                     }
                     params.push(format!("{param}: {ty}"));
@@ -869,7 +888,7 @@ impl<'a> Writer<'a> {
     /// `-` where it is left out.
     fn show_attr(&mut self, attr: &Attr, tag: &str) -> Result<()> {
         self.at = attr.span;
-        let name = markup_attr(&attr.name).unwrap_or_default();
+        let name = markup_on(&attr.name, tag).unwrap_or_default();
         let absent = if is_flag(&name) { "0" } else { "-" };
         let links: Vec<&Attr> = std::iter::once(attr).chain(&attr.otherwise).collect();
         let values = self.free("values");
@@ -935,9 +954,8 @@ impl<'a> Writer<'a> {
             }
         }
         if is_address(name) && !is_written_out(written) {
-            self.helpers.extend(["opens", "plain"]);
-            let opens = self.free("opens");
-            self.line(format!("when {opens}(\"{text}\", {})", tag == "img"));
+            let opens = self.opens(name, &format!("\"{text}\""), tag);
+            self.line(format!("when {opens}"));
             self.line(format!("  {values}.push(\"t{text}\")"));
             self.line("else");
             self.line(format!("  {values}.push(\"-\")"));
@@ -1304,7 +1322,8 @@ impl<'a> Writer<'a> {
                 attrs.extend(&a.otherwise);
             }
             if deep {
-                let lines = el.lets.iter().flat_map(|l| &l.lines);
+                let lines =
+                    (el.lets.iter().filter(|l| l.content().is_none())).flat_map(|l| &l.lines);
                 out.extend(lines.clone().flat_map(|l| words(&l.text)));
                 programs.extend(lines);
                 for child in el.children.iter().chain(el.else_children.iter().flatten()) {
@@ -1702,7 +1721,7 @@ impl<'a> Writer<'a> {
         for attr in named.iter().filter(|a| a.name != "text" && a.name != EXTRA) {
             if let Some(event) = wire(&attr.name) {
                 self.wire(attr, event)?;
-            } else if let Some(name) = markup_attr(&attr.name) {
+            } else if let Some(name) = markup_on(&attr.name, tag) {
                 self.attribute(attr, &name, tag)?;
             }
         }
@@ -1750,7 +1769,7 @@ impl<'a> Writer<'a> {
         let bound: Vec<String> = (self.bound_attrs(el).into_iter())
             .map(|a| match a.name.as_str() {
                 "text" => "text".to_string(),
-                name => markup_attr(name).unwrap_or_default(),
+                name => markup_on(name, tag_for(&el.tag).unwrap_or_default()).unwrap_or_default(),
             })
             .collect();
         if bound.is_empty() {
@@ -1827,6 +1846,9 @@ impl<'a> Writer<'a> {
     fn filled(&mut self, el: &Element) -> Result<()> {
         for attr in el.attrs.iter().filter(|a| a.name == "text") {
             self.chain(attr, &mut |w, written| {
+                if el.tag == "style" {
+                    return w.stylesheet(written);
+                }
                 for part in w.value(written)?.into_iter().flatten() {
                     w.write(part)?;
                 }
@@ -1834,6 +1856,20 @@ impl<'a> Writer<'a> {
             })?;
         }
         self.children(&el.children)
+    }
+
+    /// The text of a `style`, as it is, or nothing where it would not stay in there.
+    fn stylesheet(&mut self, written: &str) -> Result<()> {
+        let Some(value) = self.value(written)? else {
+            return Ok(());
+        };
+        let text = whole(&value);
+        self.helpers.insert("stays");
+        let stays = self.free("stays");
+        self.open(format!("when {stays}({text})"));
+        self.pending.push(Piece::Expr(text));
+        self.close("end");
+        Ok(())
     }
 
     /// Another component, drawn here: its props as one record, and what its `html` makes of it.
@@ -2100,7 +2136,7 @@ impl<'a> Writer<'a> {
                 return w.flag(name, value);
             }
             if is_address(name) && !is_written_out(written) {
-                return w.address(name, value, tag == "img");
+                return w.address(name, value, tag);
             }
             w.markup(&format!(" {name}=\""));
             for part in value {
@@ -2129,24 +2165,20 @@ impl<'a> Writer<'a> {
         Ok(())
     }
 
-    /// An address the app passed: left out unless a browser opens it.
-    fn address(&mut self, name: &str, value: Vec<Val>, picture: bool) -> Result<()> {
-        let mut text = String::new();
-        for part in &value {
-            match part {
-                Val::Known(t) => text.push_str(&quoted(t)),
-                Val::Expr(e, _) => {
-                    let _ = write!(text, "{{{e}}}");
-                }
-            }
-        }
+    /// A test of whether a browser opens what an attribute of a `tag` holds.
+    fn opens(&mut self, name: &str, value: &str, tag: &str) -> String {
         self.helpers.extend(["opens", "plain"]);
-        let whole = match value.as_slice() {
-            [Val::Expr(e, Ty::Text)] => e.clone(),
-            _ => format!("\"{text}\""),
-        };
-        let opens = self.free("opens");
-        self.open(format!("when {opens}({whole}, {picture})"));
+        if name == "srcset" {
+            self.helpers.insert("opens_each");
+            return format!("{}({value})", self.free("opens_each"));
+        }
+        format!("{}({value}, {})", self.free("opens"), tag == "img")
+    }
+
+    /// An address the app passed: left out unless a browser opens it.
+    fn address(&mut self, name: &str, value: Vec<Val>, tag: &str) -> Result<()> {
+        let opens = self.opens(name, &whole(&value), tag);
+        self.open(format!("when {opens}"));
         self.markup(&format!(" {name}=\""));
         for part in value {
             self.write(part)?;
@@ -2181,6 +2213,8 @@ impl<'a> Writer<'a> {
             let source = match name {
                 "plain" => self.renamed(PLAIN),
                 "opens" => self.renamed(OPENS),
+                "opens_each" => self.renamed(OPENS_EACH),
+                "stays" => self.renamed(&STAYS.replace("WORDS", &fetches())),
                 _ => {
                     let prop = self.c.props.iter().find(|p| p.ty == "attrs");
                     let allow = prop.map(crate::extra::allowed).unwrap_or_default();
@@ -2279,6 +2313,68 @@ fn names_a_host(rest: text): bool
   return host and slashes is 2
 end fn names_a_host"##;
 
+/// A value as one expression of a module.
+fn whole(value: &[Val]) -> String {
+    if let [Val::Expr(e, Ty::Text)] = value {
+        return e.clone();
+    }
+    let mut text = String::new();
+    for part in value {
+        match part {
+            Val::Known(t) => text.push_str(&quoted(t)),
+            Val::Expr(e, _) => {
+                let _ = write!(text, "{{{e}}}");
+            }
+        }
+    }
+    format!("\"{text}\"")
+}
+
+/// [`FETCHES`], as a list in Mzizi.
+fn fetches() -> String {
+    let words: Vec<String> = (FETCHES.iter())
+        .map(|w| format!("\"{}\"", quoted(w)))
+        .collect();
+    words.join(", ")
+}
+
+/// [`crate::render::stays`], in Mzizi.
+const STAYS: &str = r#"## Whether a stylesheet stays in its element, and fetches nothing.
+fn stays(rules: text): bool
+  let small = rules.to_lower()
+  for each word in [WORDS]
+    when small.contains(word)
+      return false
+    end
+  end
+  return true
+end fn stays"#;
+
+/// [`crate::render::opens_each`], in Mzizi.
+const OPENS_EACH: &str = r#"## Whether a browser opens every address of a `srcset`, each with its size after it.
+fn opens_each(listed: text): bool
+  var one = ""
+  var size = false
+  var found = false
+  for each letter in "{listed} ".chars()
+    when size
+      size = letter is not ","
+    else when not " \t\n\u{d}\u{c}".contains(letter)
+      when one is not "" or letter is not ","
+        one = "{one}{letter}"
+      end
+    else when one is not ""
+      when not opens(one, true)
+        return false
+      end
+      size = not one.ends_with(",")
+      one = ""
+      found = true
+    end
+  end
+  return found
+end fn opens_each"#;
+
 /// A line of code with the prop `name` read from the props themselves: `error` is `given.error`.
 /// A word after a `.`, a label (`error = …`) and what stands in a text outside `{…}` are not it,
 /// and neither is `name.` where `name` is also a `module`.
@@ -2370,7 +2466,10 @@ fn wired(view: &[Element], name: &str, imported: &Imported) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{render::opens, resolve::absence_test};
+    use crate::{
+        render::{opens, opens_each},
+        resolve::absence_test,
+    };
 
     #[test]
     fn a_prop_no_binding_can_be_called_is_read_from_the_props() {
@@ -2393,6 +2492,40 @@ mod tests {
     fn a_literal_keeps_what_was_written() {
         assert_eq!(quoted("a\"b{c}\\d\n"), "a\\\"b\\{c\\}\\\\d\\n");
         assert!(needs_escape("[&_svg]:size-4") && !needs_escape("size-4"));
+    }
+
+    /// What a helper calls its own may be renamed, and a word in its texts may not be.
+    #[test]
+    fn what_a_stylesheet_may_not_have_is_no_name_of_a_helper() {
+        for word in FETCHES
+            .iter()
+            .flat_map(|w| w.split(|c: char| !c.is_ascii_lowercase()))
+        {
+            assert!(!HELPERS.contains(&word), "{word}");
+        }
+    }
+
+    /// The same sets as in `tests/live.rs`, where a built component is asked.
+    #[test]
+    fn a_set_of_pictures_is_opened_whole_or_left_out() {
+        for (set, all) in [
+            ("/a.jpg", true),
+            ("/a.jpg 480w, https://x.y/b.jpg 1200w", true),
+            ("\n  /a.jpg 1x,\n  /b.jpg 2x\n", true),
+            ("/a,b.jpg 1x,/b.jpg 2x", true),
+            ("/a.jpg, /b.jpg 2x,", true),
+            ("data:image/png;base64,AA 1x, /b.jpg 2x", true),
+            ("", false),
+            (" , ", false),
+            ("javascript:x", false),
+            ("/a.jpg 1x, javascript:x 2x", false),
+            ("/a.jpg 1x,javascript:x 2x", false),
+            ("/a.jpg, javascript:x", false),
+            ("data:text/html,x 1x", false),
+            ("https://me@x.y/b.jpg 2x", false),
+        ] {
+            assert_eq!(opens_each(set), all, "{set:?}");
+        }
     }
 
     #[test]

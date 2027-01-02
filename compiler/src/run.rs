@@ -36,6 +36,7 @@ use crate::text::{FLOAT_OPS_RUNTIME, OPS_RUNTIME};
 mod collections;
 pub mod component;
 mod control;
+mod docs;
 mod door;
 mod errors;
 mod library;

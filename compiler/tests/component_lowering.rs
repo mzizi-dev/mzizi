@@ -439,6 +439,10 @@ const LIVING: &str = r#"component living
           tap = choose
           text = place
         end
+        style
+          media = "print"
+          text = c.name
+        end
       end
       for each one in panel at i
         key = i
@@ -447,6 +451,21 @@ const LIVING: &str = r#"component living
           id = "panel-{i}"
           hidden = false when shown else true
           one
+        end
+      end
+      for each c in cards at i
+        key = c.name
+        let extra: content = panel[i]
+        picture
+          src = c.name
+          srcset = "{c.name} 2x"
+          value = i
+          failed = lost
+        end
+        when extra is none
+          nothing
+        else
+          extra
         end
       end
       paragraph
@@ -467,6 +486,9 @@ const LIVING: &str = r#"component living
   end
   fn by(pixels: int)
     front = front + pixels
+  end
+  fn lost(at: int)
+    front = at
   end
   contract
     slot is "living"

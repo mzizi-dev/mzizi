@@ -237,6 +237,105 @@ const CLASH: &str = r#"component clash
 end component clash
 "#;
 
+/// Sets of pictures, and whether a browser opens every one. The rule in the components this compiler
+/// writes is held to them here, and the one in Rust where its own test is (`src/run/component.rs`).
+const SETS: &[(&str, bool)] = &[
+    ("/a.jpg", true),
+    ("/a.jpg 480w, https://x.y/b.jpg 1200w", true),
+    ("\n  /a.jpg 1x,\n  /b.jpg 2x\n", true),
+    ("/a,b.jpg 1x,/b.jpg 2x", true),
+    ("/a.jpg, /b.jpg 2x,", true),
+    ("data:image/png;base64,AA 1x, /b.jpg 2x", true),
+    ("", false),
+    (" , ", false),
+    ("javascript:x", false),
+    ("/a.jpg 1x, javascript:x 2x", false),
+    ("/a.jpg 1x,javascript:x 2x", false),
+    ("/a.jpg, javascript:x", false),
+    ("data:text/html,x 1x", false),
+    ("https://me@x.y/b.jpg 2x", false),
+];
+
+/// Pictures that may not come, several sizes of each, and what an app adds: to some of them, and
+/// once for them all.
+const PHOTOS: &str = r#"component photos
+  record photo
+    field id: text
+    field src: text
+    field sizes: option(text)
+  end
+  prop photos: list(photo)
+  ## What the app adds under each picture, in the same order.
+  prop under: list(content)
+  prop foot: content
+  prop on_gone: event(text)
+  ## The pictures that did not come.
+  state gone: list(int) = []
+  let all: int = photos.length()
+  let left: int = all - gone.length()
+  view
+    section
+      slot = "photos"
+      for each one in photos at i
+        key = one.id
+        let extra: content = under[i]
+        let lost: bool = i in gone
+        figure
+          look = "plain" when lost else "covered"
+          picture
+            src = one.src
+            srcset = none when one.sizes is none else one.sizes
+            alt = one.id
+            hidden = lost
+            value = i
+            failed = missing
+          end
+          when extra is none
+            nothing
+          else
+            figure_caption
+              extra
+              mark
+                text = "{left} of {all}"
+              end
+            end
+          end
+        end
+      end
+      when foot is none
+        paragraph
+          text = "{left} left"
+        end
+      else
+        row
+          foot
+          mark
+            text = "{left} left, and more"
+          end
+        end
+      end
+      paragraph
+        text = left
+      end
+    end
+  end
+  fn missing(at: int)
+    when not (at in gone)
+      gone.push(at)
+      let one = photos[at]
+      when one is not none
+        emit on_gone(one.id)
+      end
+    end
+  end
+  contract
+    slot is "photos"
+  end
+end component photos
+"#;
+
+const SHEET: &str = "component sheet\n  prop rules: text\n  view\n    style\n      slot = \"sheet\"\n      text = rules\n    end\n  end\n  contract\n    slot is \"sheet\"\n  end\nend component sheet\n";
+
 const KNOB: &str = "component knob\n  prop label: text\n  prop on_tap: event(none)\n  prop more: attrs\n  view\n    button\n      slot = \"knob\"\n      tap = on_tap\n      more\n      text = label\n    end\n  end\n  contract\n    slot is \"knob\"\n  end\nend component knob\n";
 
 /// A page, as far as a test needs one: it reads the markup these components write, and sets each
@@ -422,6 +521,68 @@ fn card() {
     assert!(it::send(&props, &it::start(&props)).on_send.is_none());
 }
 
+/// What a page that has only the markup works out, from the props on it, is what is worked out from
+/// the whole of them: what the app added is there, or it is not.
+fn photos() {
+    use mz_photos::photos as it;
+    let photo = |id: &str, src: &str, sizes: Option<&str>| it::Photo {
+        id: id.into(), src: src.into(), sizes: sizes.map(str::to_owned),
+    };
+    let content = |html: &str| it::Markup { html: html.into() };
+    for foot in ["", "<b>\"foot\"</b>"] {
+        let mut props = it::defaults();
+        props.photos = vec![photo("a", "/a.jpg", None), photo("b", "/b.jpg", Some("/b.jpg 2x")), photo("c", "javascript:x", None)];
+        props.under = vec![content(""), content("<i>under b</i>")];
+        props.foot = content(foot);
+        let gone = |i: i64| move |p: &it::Props, s: &it::State| it::missing(p, s, i);
+        walk!("photos", mz_photos::photos, props.clone(), it::start, [gone(1), gone(1), gone(0), gone(9)]);
+        let came = it::missing(&props, &it::start(&props), 1);
+        assert_eq!((came.now.gone.as_slice(), came.on_gone.as_deref()), ([1].as_slice(), Some("b")));
+        let html = mz_photos::page(&props, "/p.wasm");
+        assert!(html.contains("<i>under b</i>") && html.contains("data-value=\"1\" data-on-error=\"missing\""), "{html}");
+        assert!(!html.contains("javascript:x\" alt"), "{html}");
+        let told = html.split("data-core-props=\"").nth(1).unwrap().split('"').next().unwrap();
+        let told = told.replace("&#34;", "\"").replace("&#60;", "<").replace("&#62;", ">").replace("&#39;", "'").replace("&#38;", "&");
+        assert!(!told.contains("under b") && !told.contains("foot\\"), "{told}");
+        let said = mz_photos::step(&format!(r#"{{"props":{told},"action":{{"do":"missing","value":"1"}}}}"#));
+        let values: Vec<String> = it::shown_at(&props, &came.now).values.iter().map(|v| match v.as_bytes()[0] {
+            b't' => format!("\"{}\"", &v[1..]),
+            b'1' => "true".into(),
+            b'0' => "false".into(),
+            _ => "null".into(),
+        }).collect();
+        assert!(said.starts_with(&format!(r#"{{"view":{{"v":[{}]}}"#, values.join(","))), "{said}\n{values:?}");
+    }
+    // Where a host has a place for some of them only, each is still beside its own picture.
+    let drawn = mz_photos::draw(r#"{"props":{"photos":[{"id":"a","src":"/a"},{"id":"b","src":"/b"},{"id":"c","src":"/c"}]},"slots":["under-3","under-1","under-0","under-x","other-2"]}"#);
+    let places: Vec<&str> = drawn.split("<figure").skip(1).map(|f| if f.contains("slot:under-1") { "1" } else if f.contains("slot:under-3") { "3" } else if f.contains("mzizi-slot") { "?" } else { "-" }).collect();
+    assert_eq!(places, ["1", "-", "3"], "{drawn}");
+    // Every address of a set is one a browser opens, or none of them is written.
+    let mut props = it::defaults();
+    for (set, opens) in SETS {
+        props.photos = vec![photo("a", "/a.jpg", Some(set))];
+        assert_eq!(it::html(&props).contains(" srcset=\""), *opens, "{set:?}");
+    }
+}
+
+/// A stylesheet is written as it is, or left out whole where it could leave its element or fetch.
+fn sheet() {
+    use mz_sheet::sheet as it;
+    for (rules, whole) in [
+        (":root > a{--x:'1';content:\"&\"}", true),
+        ("a{overscroll-behavior:none}", true),
+        ("a{}</style><script>x()</script>", false),
+        ("<!-- a{}", false),
+        ("a{b:URL(//x)}", false),
+        ("@Import 'x';", false),
+        ("a{b:-webkit-image-set('x' 1x)}", false),
+        ("a{b:\\75rl(x)}", false),
+    ] {
+        let inside = if whole { rules } else { "" };
+        assert_eq!(it::html(&it::defaults(rules)), format!("<style data-slot=\"sheet\">{inside}</style>"), "{rules}");
+    }
+}
+
 /// What a page's script says to a component and hears back, both of them JSON.
 fn door() {
     let given = r#"{"label":"Cities","card":[{},{}]}"#;
@@ -462,7 +623,7 @@ fn door() {
         "<!--mzizi-slot:card-1-->", "<!--mzizi-slot:card-2-->",
         r#"data-core=\"card-deck\" data-core-src=\"/deck.wasm\""#,
         r#"aria-label=\"&#34;C&#34; &#60;b&#62;\""#,
-        "&#34;card&#34;:[{},{}]",
+        "&#34;card&#34;:[{&#34;html&#34;:&#34; &#34;},{&#34;html&#34;:&#34; &#34;}]",
     ] {
         assert!(drawn.contains(part), "{part}: {drawn}");
     }
@@ -479,6 +640,8 @@ fn main() {
     deck();
     clash();
     card();
+    photos();
+    sheet();
     door();
 }
 "##;
@@ -492,11 +655,15 @@ fn a_page_that_sets_what_changed_shows_what_is_drawn_afresh() {
     std::fs::write(dir.join("tabs.mz"), TABS).expect("write");
     std::fs::write(dir.join("knob.mz"), KNOB).expect("write");
     std::fs::write(dir.join("clash.mz"), CLASH).expect("write");
+    std::fs::write(dir.join("photos.mz"), PHOTOS).expect("write");
+    std::fs::write(dir.join("sheet.mz"), SHEET).expect("write");
     let parts = root().join("examples/components");
     let mut deps = String::new();
     for (name, file) in [
         ("tabs", dir.join("tabs.mz")),
         ("clash", dir.join("clash.mz")),
+        ("photos", dir.join("photos.mz")),
+        ("sheet", dir.join("sheet.mz")),
         ("card_deck", parts.join("parts/card_deck.mz")),
         ("input", parts.join("parts/input.mz")),
         (
@@ -506,6 +673,11 @@ fn a_page_that_sets_what_changed_shows_what_is_drawn_afresh() {
     ] {
         let out = build(&file, &dir.join(name));
         assert!(out.status.success(), "{}", said(&out));
+        // A crate that takes this one in may promise Rust 1.85, which has no `if let … && …`.
+        for rust in std::fs::read_dir(dir.join(name).join("src")).expect("its source") {
+            let rust = std::fs::read_to_string(rust.expect("a file").path()).expect("text");
+            assert!(!rust.contains("&& let "), "{name}: a chain of `let`s");
+        }
         let package = name.replace('_', "-");
         deps.push_str(&format!("mz-{package} = {{ path = \"../{name}\" }}\n"));
     }
@@ -515,7 +687,11 @@ fn a_page_that_sets_what_changed_shows_what_is_drawn_afresh() {
         "[package]\nname = \"app\"\nversion = \"0.0.0\"\nedition = \"2024\"\n\n[workspace]\n\n[dependencies]\n{deps}"
     );
     std::fs::write(app.join("Cargo.toml"), manifest).expect("write");
-    std::fs::write(app.join("src/main.rs"), format!("{PAGE}{HANDS}")).expect("write");
+    std::fs::write(
+        app.join("src/main.rs"),
+        format!("{PAGE}{HANDS}\nconst SETS: &[(&str, bool)] = &{SETS:?};\n"),
+    )
+    .expect("write");
     let cargo = |args: &[&str], at: &Path| {
         Command::new("cargo")
             .args(args)
@@ -538,6 +714,7 @@ fn a_page_that_sets_what_changed_shows_what_is_drawn_afresh() {
 fn checked(change_number: usize, change: (&str, &str)) -> String {
     let good = r#"component a
   prop names: list(text)
+  prop parts: list(content)
   prop more: attrs
   prop on_pick: event(text)
   state open: int = 0
@@ -678,6 +855,53 @@ fn what_a_component_remembers_and_does_is_checked() {
             "          text = n\n        end\n",
             "          text = n\n        end\n        let late: int = i\n",
             "[MZ0719] `let late` comes before the elements",
+        ),
+        (
+            "let here: bool = i is open",
+            "let here: bool = i is open\n        let part: content = parts[n]",
+            "[MZ0719] `let part: content` is one of a list",
+        ),
+        (
+            "let here: bool = i is open",
+            "let here: bool = i is open\n        let part: content = names[i]",
+            "[MZ0719] `let part: content` is one of a list",
+        ),
+        (
+            "let here: bool = i is open",
+            "let here: bool = i is open\n        let part: content = parts[i + 1]",
+            "[MZ0719] `let part: content` is one of a list",
+        ),
+        (
+            "let next: int = open + 1",
+            "let next: content = parts[0]",
+            "[MZ0719] `let next` cannot be content",
+        ),
+        // A picture that does not come.
+        (
+            "tap = pick",
+            "failed = pick",
+            "[MZ0719] `failed = pick` — only a `picture`",
+        ),
+        (
+            "      mark\n        text = \"{next}\"\n      end",
+            "      picture\n        src = \"/a\"\n        failed = go\n      end",
+            "[MZ0719] `failed = go` — `fn go` takes what this holds",
+        ),
+        // A stylesheet.
+        (
+            "      mark\n        text = \"{next}\"\n      end",
+            "      style\n        text = \"{next}\"\n      end",
+            "[MZ0721] this stylesheet changes with a `state`",
+        ),
+        (
+            "      mark\n        text = \"{next}\"\n      end",
+            "      style\n        slot = \"x\"\n      end",
+            "[MZ0721] a `style` with no `text`",
+        ),
+        (
+            "      mark\n        text = \"{next}\"\n      end",
+            "      style\n        text = \"a\"\n        mark\n          text = \"b\"\n        end\n      end",
+            "[MZ0721] a `style` holds a stylesheet and no elements",
         ),
         // What an app adds.
         (

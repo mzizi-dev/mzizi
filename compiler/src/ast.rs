@@ -86,6 +86,27 @@ pub struct Worked {
     pub lines: Vec<CodeLine>,
 }
 
+impl Worked {
+    /// `let extra: content = more[i]`: the list and the place, of a `let` that is one of an app's
+    /// own contents and no value of a program. `None` inside when it is written another way.
+    pub fn content(&self) -> Option<Option<(&str, &str)>> {
+        if self.ty != "content" {
+            return None;
+        }
+        let [line] = self.lines.as_slice() else {
+            return Some(None);
+        };
+        let word = |w: &str| {
+            !w.starts_with(|c: char| c.is_ascii_digit())
+                && !w.is_empty()
+                && w.chars().all(|c| c.is_ascii_alphanumeric() || c == '_')
+        };
+        let value = line.text.split_once('=').map_or("", |(_, v)| v.trim());
+        let one = (value.strip_suffix(']')).and_then(|v| v.split_once('['));
+        Some(one.filter(|(list, at)| word(list) && word(at)))
+    }
+}
+
 /// A `fn` of a component: what a tap, a typed value or a swipe does.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Handler {

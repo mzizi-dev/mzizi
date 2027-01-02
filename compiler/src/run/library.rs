@@ -202,6 +202,7 @@ pub(super) fn cargo_manifest(name: &str, source: &str, page: bool) -> String {
 name = "mz-{package}"
 version = "0.0.0"
 edition = "2024"
+rust-version = "1.85"
 publish = false
 
 [lib]

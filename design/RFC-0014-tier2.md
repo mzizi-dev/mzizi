@@ -593,6 +593,8 @@ let area = mzizi_geometry::geometry::area(3.0, 4.0);
 - **It is `no_std` with `alloc`** unless something in it uses a float or `print`, so it compiles for
   `wasm32-unknown-unknown` and for phones with nothing added.
 - `#![forbid(unsafe_code)]`, no dependency, and nothing emitted for a float that no module uses.
+- **An author's notes stay.** A `##` line above a `public` declaration, a field or a component's prop is a
+  `///` line above the Rust one (`compiler/src/run/docs.rs`).
 
 Not built: the companion below, which waits for §6.1.
 

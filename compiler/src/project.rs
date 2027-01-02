@@ -130,6 +130,8 @@ pub struct Project {
 pub struct ComponentSource {
     /// The component's file.
     pub file: String,
+    /// What is in it.
+    pub text: String,
     /// For each line of the module, the place in that file it was written for.
     pub spans: Vec<Span>,
     /// The module's lines, from 1, that stand as they do in the component, columns and all.
@@ -1443,6 +1445,7 @@ fn inspect_entry(entry: &Path) -> io::Result<(Option<Arc<Part>>, ProjectInspecti
             name.clone(),
             ComponentSource {
                 file: file.file,
+                text: file.source,
                 spans: module.spans,
                 exact: module.exact,
                 door: module.door,
@@ -1518,6 +1521,7 @@ pub(crate) fn code_errors(
     let name = format!("{}.mz", component.name);
     let source = ComponentSource {
         file: file.to_string(),
+        text: String::new(),
         spans: module.spans,
         exact: module.exact,
         door: module.door,
